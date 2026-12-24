@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build (vYYYY.M.D.N or vYYYY.M.D.N-beta)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate ${{ inputs.tag || github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      channel: ${{ steps.tag.outputs.channel }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve tag
+        id: tag
+        uses: RealWhyKnot/workflows/resolve-tag@v1
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
+          tag-pattern: '^v\d{4}\.\d+\.\d+\.\d+(-beta)?$'
+
+      - name: Validate release version sequence
+        uses: RealWhyKnot/workflows/version-sequence@v1
+        with:
+          tag: ${{ steps.tag.outputs.tag }}
+
+  release:
+    name: Publish ${{ needs.validate.outputs.tag }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    needs: validate
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ needs.validate.outputs.tag }}
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+
+      - name: Verify build and formatting
+        shell: pwsh
+        run: |
+          dotnet build SyntheticFaceTracking.slnx -c Release -p:RestoreLockedMode=true --nologo
+          if ($LASTEXITCODE -ne 0) { throw "dotnet build failed ($LASTEXITCODE)" }
+          dotnet format SyntheticFaceTracking.slnx --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { throw "dotnet format check failed ($LASTEXITCODE)" }
+
+      - name: Package module
+        id: package
+        shell: pwsh
+        run: |
+          $global:LASTEXITCODE = 0
+          ./package.ps1 -Version $env:RELEASE_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "package.ps1 failed ($LASTEXITCODE)" }
+          $name = "SyntheticFaceTracking-$($env:RELEASE_VERSION).zip"
+          $zip = "build/$name"
+          if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+            throw "package.ps1 did not write $zip"
+          }
+          $contents = 'build/contents'
+          if (Test-Path -LiteralPath $contents) {
+            Remove-Item -LiteralPath $contents -Recurse -Force
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $contents -Force
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=$zip"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "name=$name"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "contents=$contents"
+
+      - name: Checksums
+        id: checksums
+        uses: RealWhyKnot/workflows/checksums@v1
+        with:
+          archives: ${{ steps.package.outputs.zip }}
+          contents: ${{ steps.package.outputs.contents }}
+          sidecar: 'true'
+
+      - name: Manifest checksums
+        id: manifest_checksums
+        uses: RealWhyKnot/workflows/checksums@v1
+        with:
+          archives: ${{ steps.checksums.outputs.manifests }}
+          manifest: 'false'
+          sidecar: 'true'
+
+      - name: Build release notes
+        id: notes
+        uses: RealWhyKnot/workflows/release-notes@v1
+        with:
+          tag: ${{ needs.validate.outputs.tag }}
+          title: Synthetic Face Tracking ${{ needs.validate.outputs.tag }}
+          extra: |
+            ## Install
+
+            Download `${{ steps.package.outputs.name }}`, leave it zipped, and choose **Module Registry -> Install from .zip** in VRCFaceTracking.
+
+            ${{ steps.checksums.outputs.table }}
+
+      - name: Publish release
+        uses: RealWhyKnot/workflows/publish-release@v1
+        with:
+          tag: ${{ needs.validate.outputs.tag }}
+          title: Synthetic Face Tracking ${{ needs.validate.outputs.tag }}
+          notes-file: ${{ steps.notes.outputs.file }}
+          target: ${{ needs.validate.outputs.sha }}
+          prerelease: ${{ needs.validate.outputs.prerelease }}
+          draft-first: 'true'
+          verify-asset: ${{ steps.package.outputs.name }}
+          verify-sha256: ${{ steps.checksums.outputs.sha256 }}
+          assets: |
+            ${{ steps.package.outputs.zip }}
+            ${{ steps.checksums.outputs.manifests }}
+            ${{ steps.checksums.outputs.sidecars }}
+            ${{ steps.manifest_checksums.outputs.sidecars }}
+
+      - name: Remove partial draft on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $draft = gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --json isDraft --jq .isDraft 2>$null
+          if ($draft -eq 'true') { gh release delete $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --yes 2>$null }
+          $global:LASTEXITCODE = 0

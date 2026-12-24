@@ -1,0 +1,10 @@
+{
+  "ModuleId": "f5a7c3d2-6b1e-4c8f-9a40-2e7d81b6c935",
+  "Version": "2026.12.24.0",
+  "IsLocal": true,
+  "AuthorName": "WhyKnot",
+  "ModuleName": "Synthetic Face Tracking",
+  "ModuleDescription": "Your voice moves your avatar’s mouth. Faces and motion in VRChat guide its eyes.",
+  "UsageInstructions": "Uses the Windows communications microphone. Keep VRChat or SteamVR’s VR View visible for eye movement.",
+  "DllFileName": "SyntheticFaceTracking.dll"
+}

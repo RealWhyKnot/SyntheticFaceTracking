@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>SyntheticFaceTracking</AssemblyName>
+    <RootNamespace>SyntheticFaceTracking.FaceModule</RootNamespace>
+    <ManifestText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/module.json'))</ManifestText>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match('$(ManifestText)', '&quot;Version&quot;\s*:\s*&quot;([0-9.]+)&quot;').Groups[1].Value)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <VrcftDir>$(MSBuildProjectDirectory)\..\..\lib</VrcftDir>
+    <VrcftCore>$(VrcftDir)\VRCFaceTracking.Core.dll</VrcftCore>
+    <VrcftHash>AD64D078FCC8A5772FB84EEE69507142ACDFE18A48FBA7546C0252B638C22796</VrcftHash>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageReference Include="NAudio.Core" Version="2.2.1" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="VRCFaceTracking.Core">
+      <HintPath>$(VrcftCore)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\SyntheticFaceTracking.Recorder\AudioCaptureService.cs" Link="Recorder\AudioCaptureService.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\AudioFormat.cs" Link="Recorder\AudioFormat.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\CaptureDeviceInfo.cs" Link="Recorder\CaptureDeviceInfo.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\CaptureDevices.cs" Link="Recorder\CaptureDevices.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\IAudioLog.cs" Link="Recorder\IAudioLog.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\IAudioSink.cs" Link="Recorder\IAudioSink.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\IAudioSource.cs" Link="Recorder\IAudioSource.cs" />
+    <Compile Include="..\SyntheticFaceTracking.Recorder\MonoResampler.cs" Link="Recorder\MonoResampler.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="$(PkgNAudio_Core)\lib\netstandard2.0\NAudio.Core.dll" LogicalName="NAudio.Core.dll" Visible="false" />
+    <EmbeddedResource Include="$(PkgNAudio_Wasapi)\lib\netstandard2.0\NAudio.Wasapi.dll" LogicalName="NAudio.Wasapi.dll" Visible="false" />
+    <EmbeddedResource Include="Models\base.sftm" LogicalName="base.sftm" />
+    <EmbeddedResource Include="..\..\.github\assets\icon.png" LogicalName="icon.png" />
+    <None Update="module.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="AcquireTrackingReference" BeforeTargets="ResolveAssemblyReferences">
+    <PropertyGroup>
+      <ReferenceTemp Condition="!Exists('$(VrcftCore)')">core-$([System.Guid]::NewGuid()).tmp</ReferenceTemp>
+    </PropertyGroup>
+    <DownloadFile Condition="'$(ReferenceTemp)' != ''"
+                  SourceUrl="https://raw.githubusercontent.com/RealWhyKnot/VirtualDesktop.VRCFaceTracking/aa336ce670515fac0a2109e27be5878bf345ec67/3rdParty/VRCFaceTracking.Core.dll"
+                  DestinationFolder="$(VrcftDir)" DestinationFileName="$(ReferenceTemp)"
+                  Retries="2" RetryDelayMilliseconds="1000" Timeout="30000" />
+    <VerifyFileHash Condition="'$(ReferenceTemp)' != ''" File="$(VrcftDir)\$(ReferenceTemp)" Hash="$(VrcftHash)" />
+    <Move Condition="'$(ReferenceTemp)' != ''" SourceFiles="$(VrcftDir)\$(ReferenceTemp)" DestinationFiles="$(VrcftCore)" />
+    <VerifyFileHash File="$(VrcftCore)" Hash="$(VrcftHash)" />
+    <OnError ExecuteTargets="RemoveReferenceDownload" />
+  </Target>
+
+  <Target Name="RemoveReferenceDownload" Condition="'$(ReferenceTemp)' != ''">
+    <Delete Files="$(VrcftDir)\$(ReferenceTemp)" />
+  </Target>
+
+</Project>

@@ -1,0 +1,15 @@
+from __future__ import annotations
+
+import struct
+
+MAGIC = b"SFT1"
+FRAMES_VERSION = 1
+FRAMES_HEADER = struct.Struct("<4siiiqqq")
+FACE_STATE_BYTES = 360
+EXPRESSION_COUNT = 70
+EXPRESSIONS = struct.Struct(f"<{EXPRESSION_COUNT}f")
+EXPRESSION_OFFSET = 4
+LEFT_EYE_VALID = 292
+RIGHT_EYE_VALID = 293
+JAW_DROP = 24
+SAMPLE_RATE = 16_000

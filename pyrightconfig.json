@@ -1,0 +1,26 @@
+{
+  "typeCheckingMode": "strict",
+  "exclude": [
+    "**/.venv",
+    "data",
+    "training"
+  ],
+  "enableTypeIgnoreComments": false,
+  "deprecateTypingAliases": true,
+  "reportMissingModuleSource": "error",
+  "reportCallInDefaultInitializer": "error",
+  "reportImplicitOverride": "error",
+  "reportImplicitStringConcatenation": "error",
+  "reportImportCycles": "error",
+  "reportPropertyTypeMismatch": "error",
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "reportUnreachable": "error",
+  "reportMissingSuperCall": "error",
+  "reportUninitializedInstanceVariable": "error",
+  "reportUnusedCallResult": "error",
+  "extraPaths": [
+    "tools"
+  ],
+  "venvPath": ".",
+  "venv": ".venv"
+}

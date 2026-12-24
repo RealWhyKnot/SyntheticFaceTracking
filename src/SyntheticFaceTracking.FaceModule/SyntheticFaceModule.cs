@@ -1,0 +1,326 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+using SyntheticFaceTracking.FaceModule.Eye;
+using SyntheticFaceTracking.FaceModule.Eye.Capture;
+using SyntheticFaceTracking.FaceModule.Eye.Oculomotor;
+using SyntheticFaceTracking.Recorder;
+using VRCFaceTracking;
+using VRCFaceTracking.Core.Library;
+
+namespace SyntheticFaceTracking.FaceModule;
+
+public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
+{
+    private const string BaseModel = "base.sftm";
+    private const string OverrideModel = "model.sftm";
+    private const int ActiveSleepMs = 10;
+    private const int SteadyEyeSleepMs = 16;
+    private const int IdleSleepMs = 25;
+    private const float EyeChangeDeadband = 0.0012f;
+    private const float PupilChangeDeadband = 0.015f;
+    private static readonly TimeSpan MicRetry = TimeSpan.FromSeconds(5);
+
+    private readonly Lock _lifecycle = new();
+    private readonly TimeProvider _time = TimeProvider.System;
+    private Stream? _icon;
+    private FaceStream? _stream;
+    private ExpressionMapper? _mapper;
+    private AudioCaptureService? _mic;
+    private EyeStream? _eyeStream;
+    private ModuleLog? _log;
+    private EyePose _lastWrittenEyePose;
+    private bool _listening;
+    private bool _eyeActive;
+    private bool _hasExpressionOutput;
+    private bool _hasEyeOutput;
+    private bool _hasWrittenEyePose;
+    private long _retryAt;
+
+    static SyntheticFaceModule()
+    {
+        EmbeddedLibraries.LoadAudio();
+    }
+
+    public override (bool SupportsEye, bool SupportsExpression) Supported => (true, true);
+
+    public override (bool eyeSuccess, bool expressionSuccess) Initialize(bool eyeAvailable, bool expressionAvailable)
+    {
+        ReleaseResources();
+        lock (_lifecycle)
+        {
+            try
+            {
+                ModuleInformation.Name = "Synthetic Face Tracking";
+                _icon = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon.png");
+                ModuleInformation.StaticImages = _icon is null ? [] : [_icon];
+                var log = new ModuleLog(Logger);
+                _log = log;
+
+                var settings = ModuleSettings.Load(ModuleSettings.Folder, out string? problem);
+                if (problem is not null)
+                {
+                    log.Warn(problem);
+                }
+
+                bool useEye = eyeAvailable && settings.EyeTrackingEnabled;
+                bool useExpression = expressionAvailable && settings.MouthTrackingEnabled;
+                if (!useEye && !useExpression)
+                {
+                    return (false, false);
+                }
+
+                if (useExpression)
+                {
+                    FaceModel model = LoadModel(log);
+                    _mapper = model.Mapper;
+                    _stream = new FaceStream(model, _time, settings.ClampedExpressionStrength);
+                    _mic = new AudioCaptureService(settings.Microphone, _time, log);
+                    log.Info($"using the {model.Header.Name} model, {model.Header.Supported.Count(used => used)} of {model.Header.Outputs} mouth channels");
+                }
+
+                if (useEye)
+                {
+                    _eyeStream = new EyeStream(
+                        () => new DxgiFrameCapture(_time, settings.EyeTargetWindow),
+                        _time,
+                        settings.ClampedEyeSensitivity,
+                        settings.EyeIdleLookEnabled,
+                        expressionStrength: settings.ClampedExpressionStrength);
+                    log.Info("screen-driven VRChat eye tracking enabled");
+                }
+
+                return (useEye, useExpression);
+            }
+            catch
+            {
+                ReleaseResourcesLocked();
+                throw;
+            }
+        }
+    }
+
+    public override void Update()
+    {
+        int sleepMs;
+        lock (_lifecycle)
+        {
+            if (_stream is null && _eyeStream is null)
+            {
+                sleepMs = IdleSleepMs;
+            }
+            else
+            {
+                bool active = Status == ModuleState.Active;
+                VoiceContext voice = UpdateExpression(active);
+                bool eyeBusy = UpdateEye(active, voice);
+                bool mouthBusy = _stream is not null && ((active && ModuleInformation.UsingExpression) || !_stream.IsSettled);
+
+                sleepMs = mouthBusy || (eyeBusy && _eyeStream is not null && _eyeStream.IsFastMotion)
+                    ? ActiveSleepMs
+                    : eyeBusy
+                        ? SteadyEyeSleepMs
+                        : IdleSleepMs;
+            }
+        }
+
+        Thread.Sleep(sleepMs);
+    }
+
+    public override void Teardown() => Dispose();
+
+    public void Dispose() => ReleaseResources();
+
+    private void ReleaseResources()
+    {
+        lock (_lifecycle)
+        {
+            ReleaseResourcesLocked();
+        }
+    }
+
+    private void ReleaseResourcesLocked()
+    {
+        ModuleInformation.StaticImages = [];
+        try
+        {
+            _mic?.Dispose();
+            _mic = null;
+        }
+        finally
+        {
+            try
+            {
+                _eyeStream?.Dispose();
+                _eyeStream = null;
+            }
+            finally
+            {
+                _icon?.Dispose();
+                _icon = null;
+                _stream = null;
+                _mapper = null;
+                _log = null;
+                _retryAt = 0;
+                _listening = false;
+                _eyeActive = false;
+                _hasExpressionOutput = false;
+                _hasEyeOutput = false;
+                _hasWrittenEyePose = false;
+            }
+        }
+    }
+
+    private VoiceContext UpdateExpression(bool moduleActive)
+    {
+        if (_stream is null || _mapper is null || _mic is null)
+        {
+            return default;
+        }
+
+        bool wanted = moduleActive && ModuleInformation.UsingExpression;
+        if (wanted)
+        {
+            KeepListening(_mic, _stream);
+            _hasExpressionOutput = true;
+        }
+        else if (_listening)
+        {
+            StopListening(_mic, _stream);
+        }
+
+        if (!_hasExpressionOutput)
+        {
+            return default;
+        }
+
+        ReadOnlySpan<float> channels = _stream.Sample();
+        _mapper.Write(channels, UnifiedTracking.Data.Shapes);
+        if (!wanted && _stream.IsSettled)
+        {
+            _hasExpressionOutput = false;
+            return default;
+        }
+
+        return _mapper.ExtractVoiceContext(channels);
+    }
+
+    private bool UpdateEye(bool moduleActive, VoiceContext voice)
+    {
+        if (_eyeStream is null)
+        {
+            return false;
+        }
+
+        bool wanted = moduleActive && ModuleInformation.UsingEye;
+        if (wanted && !_eyeActive)
+        {
+            _eyeStream.Start();
+            _eyeActive = true;
+            _hasEyeOutput = true;
+        }
+        else if (!wanted && _eyeActive)
+        {
+            _eyeStream.Stop();
+            _eyeActive = false;
+        }
+
+        if (!_hasEyeOutput)
+        {
+            return false;
+        }
+
+        EyePose pose = _eyeStream.Sample(voice);
+        bool settlingOff = !wanted && _eyeStream.IsSettled;
+        if (!_hasWrittenEyePose || settlingOff || EyePoseChangedEnough(in _lastWrittenEyePose, in pose))
+        {
+            EyeMapper.Write(in pose, UnifiedTracking.Data.Eye, UnifiedTracking.Data.Shapes);
+            _lastWrittenEyePose = pose;
+            _hasWrittenEyePose = true;
+        }
+
+        if (settlingOff)
+        {
+            _hasEyeOutput = false;
+            _hasWrittenEyePose = false;
+            return false;
+        }
+
+        return !_eyeStream.IsSettled;
+    }
+
+    private static bool EyePoseChangedEnough(in EyePose previousPose, in EyePose nextPose) =>
+        MathF.Abs(previousPose.LeftGazeX - nextPose.LeftGazeX) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.LeftGazeY - nextPose.LeftGazeY) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.RightGazeX - nextPose.RightGazeX) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.LeftOpenness - nextPose.LeftOpenness) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.RightOpenness - nextPose.RightOpenness) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.PupilDiameterMm - nextPose.PupilDiameterMm) >= PupilChangeDeadband
+        || MathF.Abs(previousPose.EyeWideLeft - nextPose.EyeWideLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.EyeSquintLeft - nextPose.EyeSquintLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.EyeSquintRight - nextPose.EyeSquintRight) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowInnerUpLeft - nextPose.BrowInnerUpLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowLowererLeft - nextPose.BrowLowererLeft) >= EyeChangeDeadband;
+
+    private static FaceModel LoadModel(ModuleLog log)
+    {
+        string folder = ModuleSettings.Folder;
+        if (!string.IsNullOrWhiteSpace(folder) && Path.IsPathRooted(folder))
+        {
+            string custom = Path.Combine(folder, OverrideModel);
+            if (File.Exists(custom))
+            {
+                try
+                {
+                    using FileStream file = File.OpenRead(custom);
+                    return FaceModel.Load(file);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    log.Warn($"could not use {custom}, falling back to the base model: {ex.Message}");
+                }
+            }
+        }
+
+        using Stream embedded = Assembly.GetExecutingAssembly().GetManifestResourceStream(BaseModel)
+            ?? throw new InvalidOperationException("the base model is missing from this build");
+        return FaceModel.Load(embedded);
+    }
+
+    private void KeepListening(AudioCaptureService mic, FaceStream stream)
+    {
+        if (_listening && mic.TakeFault() is null)
+        {
+            return;
+        }
+
+        long now = _time.GetTimestamp();
+        if (_listening)
+        {
+            StopListening(mic, stream);
+            _retryAt = now + (long)(MicRetry.TotalSeconds * _time.TimestampFrequency);
+        }
+
+        if (now < _retryAt)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = mic.Start(stream);
+            _listening = true;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            _log?.Warn($"mic failed, trying again in {MicRetry.TotalSeconds:0} s: {ex.Message}");
+            _retryAt = now + (long)(MicRetry.TotalSeconds * _time.TimestampFrequency);
+        }
+    }
+
+    private void StopListening(AudioCaptureService mic, FaceStream stream)
+    {
+        mic.Stop();
+        stream.Reset();
+        _listening = false;
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "microphone": null,
+  "mouth_tracking": true,
+  "expression_strength": 1.0,
+  "eye_tracking": true,
+  "eye_sensitivity": 1.0,
+  "eye_idle_look": true,
+  "eye_target_window": null
+}
