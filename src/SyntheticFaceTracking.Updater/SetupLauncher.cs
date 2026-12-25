@@ -24,13 +24,13 @@ internal static class SetupLauncher
         if (!string.IsNullOrWhiteSpace(moduleDirectory))
         {
             string cleanModuleDir = SanitizePath(moduleDirectory, "module directory");
-            builder.Append($" \"/MODULEDIR={cleanModuleDir}\"");
+            builder.Append($" /MODULEDIR=\"{cleanModuleDir}\"");
         }
 
         if (!silent && !string.IsNullOrWhiteSpace(relaunchHostPath))
         {
             string cleanHost = SanitizePath(relaunchHostPath, "VRCFaceTracking path");
-            builder.Append($" \"/RELAUNCHVRCFT={cleanHost}\"");
+            builder.Append($" /RELAUNCHVRCFT=\"{cleanHost}\"");
         }
 
         if (!string.IsNullOrWhiteSpace(installDirectory))

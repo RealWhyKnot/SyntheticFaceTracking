@@ -181,7 +181,7 @@ if (@(Get-Process -Name VRCFaceTracking, VRCFaceTracking.ModuleProcess -ErrorAct
     throw 'Refusing to run installer smoke test while VRCFaceTracking is running.'
 }
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('sft-setup-smoke-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path ([IO.Path]::GetTempPath()) ('sft setup smoke-' + [guid]::NewGuid().ToString('N'))
 $firstDir = Join-Path $root 'first'
 $secondDir = Join-Path $root 'second'
 $moduleDir = Join-Path $root 'CustomLibs\f5a7c3d2-6b1e-4c8f-9a40-2e7d81b6c935'
@@ -192,7 +192,7 @@ $null = [IO.Directory]::CreateDirectory($settingsDir)
 [IO.File]::WriteAllText($settingsSeed, "{`n  `"eye_tracking`": false`n}`n")
 
 try {
-    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S `"/MODULEDIR=$moduleDir`" /D=$firstDir"
+    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S /MODULEDIR=`"$moduleDir`" /D=$firstDir"
     Assert-Condition ($code -eq 0) "fresh silent install exits 0 (got $code)"
     $layout = @{
         InstallDir          = $firstDir
@@ -204,13 +204,13 @@ try {
     }
     Assert-InstallLayout @layout
 
-    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S `"/MODULEDIR=$moduleDir`" /D=$secondDir"
+    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S /MODULEDIR=`"$moduleDir`" /D=$secondDir"
     Assert-Condition ($code -eq 0) "move install to new folder exits 0 (got $code)"
     Assert-Condition (-not (Test-Path -LiteralPath $firstDir)) 'previous install folder removed on move'
     $layout.InstallDir = $secondDir
     Assert-InstallLayout @layout
 
-    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S `"/MODULEDIR=$moduleDir`" /D=$secondDir"
+    $code = Invoke-ProcessChecked -FilePath $setupPath -Arguments "/S /MODULEDIR=`"$moduleDir`" /D=$secondDir"
     Assert-Condition ($code -eq 0) "reinstall over same folder exits 0 (got $code)"
     Assert-InstallLayout @layout
 
