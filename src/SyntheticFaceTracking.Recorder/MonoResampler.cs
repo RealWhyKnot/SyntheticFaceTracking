@@ -16,11 +16,10 @@ internal sealed class MonoResampler
 
     public MonoResampler(WaveFormat inputFormat, int outputRate)
     {
-        _buffer = new BufferedWaveProvider(inputFormat)
+        _buffer = new BufferedWaveProvider(inputFormat, TimeSpan.FromSeconds(2))
         {
             ReadFully = false,
             DiscardOnBufferOverflow = true,
-            BufferDuration = TimeSpan.FromSeconds(2),
         };
         ISampleProvider mono = ToMono(_buffer.ToSampleProvider());
         _output = mono.WaveFormat.SampleRate == outputRate
