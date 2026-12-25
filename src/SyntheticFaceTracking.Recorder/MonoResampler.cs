@@ -5,6 +5,8 @@ namespace SyntheticFaceTracking.Recorder;
 
 internal sealed class MonoResampler
 {
+    private static readonly byte[] SilenceChunk = new byte[4096];
+
     private readonly BufferedWaveProvider _buffer;
     private readonly ISampleProvider _output;
     private readonly int _inputBlockAlign;
@@ -33,10 +35,41 @@ internal sealed class MonoResampler
 
     public double PendingSeconds => (_inputFrames / _inputRate) - (_outputSamples / _outputRate);
 
-    public ReadOnlySpan<float> Process(byte[] data, int count)
+    public ReadOnlySpan<float> Process(byte[] data, int count) =>
+        Process(data.AsSpan(0, count));
+
+    public ReadOnlySpan<float> Process(ReadOnlySpan<byte> data)
     {
-        _buffer.AddSamples(data, 0, count);
-        _inputFrames += count / _inputBlockAlign;
+        if (data.IsEmpty)
+        {
+            return [];
+        }
+
+        _buffer.AddSamples(data);
+        return Drain(data.Length);
+    }
+
+    public ReadOnlySpan<float> ProcessSilence(int byteCount)
+    {
+        if (byteCount <= 0)
+        {
+            return [];
+        }
+
+        int remaining = byteCount;
+        while (remaining > 0)
+        {
+            int chunk = Math.Min(remaining, SilenceChunk.Length);
+            _buffer.AddSamples(SilenceChunk.AsSpan(0, chunk));
+            remaining -= chunk;
+        }
+
+        return Drain(byteCount);
+    }
+
+    private ReadOnlySpan<float> Drain(int byteCount)
+    {
+        _inputFrames += byteCount / _inputBlockAlign;
         int produced = 0;
         while (true)
         {
@@ -45,7 +78,7 @@ internal sealed class MonoResampler
                 Array.Resize(ref _scratch, _scratch.Length * 2);
             }
 
-            int read = _output.Read(_scratch, produced, _scratch.Length - produced);
+            int read = _output.Read(_scratch.AsSpan(produced));
             if (read <= 0)
             {
                 break;

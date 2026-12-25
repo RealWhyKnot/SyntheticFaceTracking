@@ -17,7 +17,8 @@ internal sealed class AudioCaptureService : IAudioSource
     private readonly ManualResetEventSlim _stopped = new(initialState: true);
 
     private MMDevice? _device;
-    private WasapiCapture? _capture;
+    private WasapiRecorder? _capture;
+    private CaptureDataAvailableHandler? _dataHandler;
     private MonoResampler? _resampler;
     private IAudioSink? _sink;
     private string? _fault;
@@ -55,7 +56,7 @@ internal sealed class AudioCaptureService : IAudioSource
             _device = device;
         }
 
-        WasapiCapture capture;
+        WasapiRecorder capture;
         string mode = "event-driven";
         try
         {
@@ -116,13 +117,16 @@ internal sealed class AudioCaptureService : IAudioSource
 
     private void StopLocked()
     {
-        WasapiCapture? capture;
+        WasapiRecorder? capture;
+        CaptureDataAvailableHandler? dataHandler;
         MMDevice? device;
         lock (_gate)
         {
             capture = _capture;
+            dataHandler = _dataHandler;
             device = _device;
             _capture = null;
+            _dataHandler = null;
             _device = null;
             _resampler = null;
             _sink = null;
@@ -139,15 +143,19 @@ internal sealed class AudioCaptureService : IAudioSource
                 }
             }
 
-            Detach(capture);
+            Detach(capture, dataHandler);
         }
 
         device?.Dispose();
     }
 
-    private WasapiCapture Begin(MMDevice device, IAudioSink sink, bool eventSync)
+    private WasapiRecorder Begin(MMDevice device, IAudioSink sink, bool eventSync)
     {
-        var capture = new WasapiCapture(device, useEventSync: eventSync, audioBufferMillisecondsLength: CaptureBufferMilliseconds);
+        WasapiRecorderBuilder builder = new WasapiRecorderBuilder()
+            .WithDevice(device)
+            .WithBufferLength(CaptureBufferMilliseconds);
+        builder = eventSync ? builder.WithEventSync() : builder.WithPollingSync();
+        WasapiRecorder capture = builder.Build();
         MonoResampler resampler;
         try
         {
@@ -159,6 +167,10 @@ internal sealed class AudioCaptureService : IAudioSource
             throw;
         }
 
+        void HandleData(ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags, long devicePosition, long qpcPosition) =>
+            OnDataAvailable(capture, buffer, flags);
+
+        CaptureDataAvailableHandler dataHandler = HandleData;
         lock (_gate)
         {
             if (_disposed)
@@ -168,12 +180,13 @@ internal sealed class AudioCaptureService : IAudioSource
             }
 
             _capture = capture;
+            _dataHandler = dataHandler;
             _resampler = resampler;
             _sink = sink;
             _stopped.Reset();
         }
 
-        capture.DataAvailable += OnDataAvailable;
+        capture.DataAvailable += dataHandler;
         capture.RecordingStopped += OnRecordingStopped;
         try
         {
@@ -185,6 +198,7 @@ internal sealed class AudioCaptureService : IAudioSource
             lock (_gate)
             {
                 _capture = null;
+                _dataHandler = null;
                 _resampler = null;
                 _sink = null;
                 if (!_disposed)
@@ -193,21 +207,25 @@ internal sealed class AudioCaptureService : IAudioSource
                 }
             }
 
-            Detach(capture);
+            Detach(capture, dataHandler);
             throw;
         }
     }
 
-    private void Detach(WasapiCapture capture)
+    private void Detach(WasapiRecorder capture, CaptureDataAvailableHandler? dataHandler)
     {
-        capture.DataAvailable -= OnDataAvailable;
+        if (dataHandler is not null)
+        {
+            capture.DataAvailable -= dataHandler;
+        }
+
         capture.RecordingStopped -= OnRecordingStopped;
         capture.Dispose();
     }
 
-    private void OnDataAvailable(object? sender, WaveInEventArgs args)
+    private void OnDataAvailable(WasapiRecorder source, ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags)
     {
-        if (args.BytesRecorded <= 0)
+        if (buffer.IsEmpty)
         {
             return;
         }
@@ -215,12 +233,14 @@ internal sealed class AudioCaptureService : IAudioSource
         long now = _time.GetTimestamp();
         lock (_gate)
         {
-            if (_resampler is null || _sink is null || !ReferenceEquals(sender, _capture))
+            if (_resampler is null || _sink is null || !ReferenceEquals(source, _capture))
             {
                 return;
             }
 
-            ReadOnlySpan<float> samples = _resampler.Process(args.Buffer, args.BytesRecorded);
+            ReadOnlySpan<float> samples = (flags & AudioClientBufferFlags.Silent) != AudioClientBufferFlags.None
+                ? _resampler.ProcessSilence(buffer.Length)
+                : _resampler.Process(buffer);
             if (samples.IsEmpty)
             {
                 return;

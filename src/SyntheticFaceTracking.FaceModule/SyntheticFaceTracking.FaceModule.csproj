@@ -18,8 +18,8 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
-    <PackageReference Include="NAudio.Core" Version="2.4.0" PrivateAssets="all" GeneratePathProperty="true" />
-    <PackageReference Include="NAudio.Wasapi" Version="2.4.0" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="NAudio.Core" Version="3.4.0" PrivateAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="NAudio.Wasapi" Version="3.4.0" PrivateAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
 
   <ItemGroup>
@@ -41,8 +41,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="$(PkgNAudio_Core)\lib\netstandard2.0\NAudio.Core.dll" LogicalName="NAudio.Core.dll" Visible="false" />
-    <EmbeddedResource Include="$(PkgNAudio_Wasapi)\lib\netstandard2.0\NAudio.Wasapi.dll" LogicalName="NAudio.Wasapi.dll" Visible="false" />
+    <EmbeddedResource Include="$(PkgNAudio_Core)\lib\net9.0\NAudio.Core.dll" LogicalName="NAudio.Core.dll" Visible="false" />
+    <EmbeddedResource Include="$(PkgNAudio_Wasapi)\lib\net9.0\NAudio.Wasapi.dll" LogicalName="NAudio.Wasapi.dll" Visible="false" />
     <EmbeddedResource Include="Models\base.sftm" LogicalName="base.sftm" />
     <EmbeddedResource Include="..\..\.github\assets\icon.png" LogicalName="icon.png" />
     <None Update="module.json" CopyToOutputDirectory="PreserveNewest" />
