@@ -6,7 +6,7 @@ For tracking bugs, include the Windows, VRCFaceTracking and module versions, whi
 
 ## Build
 
-Use Windows x64, the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (10.0.404 or later in the 10.0 series) and [PowerShell 7.6 or later](https://github.com/PowerShell/PowerShell/releases). From the repository root, run
+Use Windows x64, the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (10.0.404) and [PowerShell 7.6 or later](https://github.com/PowerShell/PowerShell/releases). From the repository root, run
 
 ```powershell
 pwsh -File .\package.ps1
@@ -14,7 +14,7 @@ pwsh -File .\package.ps1
 
 The first build downloads the locked NuGet packages and a [reference assembly](docs/credits.md#vrcfacetracking) whose SHA-256 is checked on every build. The ZIP includes the speech model and audio libraries. It doesn’t need Python.
 
-You’ll find the ZIP and a `.zip.sha256` file in `build\`. Follow the [install guide](docs/guide.md#install) to try it.
+You’ll find the ZIP and a `.zip.sha256` file in `build\`. To also compile the Native AOT updater and build `SyntheticFaceTracking-Setup-<version>.exe`, install Visual Studio C++ build tools and [NSIS 3](https://nsis.sourceforge.io), then run `pwsh -File .\package.ps1 -Installer`. Follow the [install guide](docs/guide.md#install) to try it.
 
 ## Checks
 
@@ -25,7 +25,7 @@ dotnet build SyntheticFaceTracking.slnx -c Release -p:RestoreLockedMode=true
 dotnet format SyntheticFaceTracking.slnx --verify-no-changes --no-restore
 ```
 
-The solution also builds the optional recorder. Building it won’t start a recording.
+The solution also builds the standalone updater and the optional recorder. Building them won’t check the network or start a recording.
 
 For changes to capture or tracking, try each input on its own and both together. Check that the module releases a disabled input and recovers after a device disconnect. Describe what you checked in the pull request.
 

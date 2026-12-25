@@ -1,6 +1,6 @@
 # What the module reads
 
-Synthetic Face Tracking runs on your PC. The module makes no network requests and saves no audio or screenshots. It passes facial expression values and eye poses to VRCFaceTracking, which can send them to VRChat and other OSC destinations you’ve set up.
+Synthetic Face Tracking runs on your PC. The VRCFaceTracking module makes no network requests and saves no audio or screenshots. It passes facial expression values and eye poses to VRCFaceTracking, which can send them to VRChat and other OSC destinations you’ve set up.
 
 ## Microphone
 
@@ -21,6 +21,14 @@ Set `eye_tracking` to `false` to disable capture. If you set `eye_target_window`
 The module reads `settings.json` and an optional `model.sftm` from `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking` when it starts. Restart VRCFaceTracking after editing either file. Missing or unreadable settings restore the defaults, which enable both inputs. Check the host log for warnings.
 
 Logs can include microphone names, model names, local paths and device errors. Remove those details before sharing an excerpt. To stop both inputs, disable the module or exit VRCFaceTracking.
+
+## Updater
+
+The standalone **Update Synthetic Face Tracking** program is separate from the tracking module and runs only when you launch it. It doesn’t run in the background or start with VRCFaceTracking.
+
+When you check for updates, it queries `https://api.github.com/repos/RealWhyKnot/SyntheticFaceTracking/releases` over HTTPS with its own version in the `User-Agent` header. When you choose to install an update, it downloads the release’s `.integrity.tsv` manifest and package from GitHub over HTTPS into `%LOCALAPPDATA%\SyntheticFaceTracking\update`, verifies the exact file size and SHA-256 checksum, and installs the verified files.
+
+The installer stores the installed version, channel, and folder paths in `%LOCALAPPDATA%\Programs\SyntheticFaceTracking\install.json` and registers a standard per-user entry in Windows Installed apps.
 
 ## Optional recorder
 

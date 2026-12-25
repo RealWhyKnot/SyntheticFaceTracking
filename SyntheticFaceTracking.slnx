@@ -2,5 +2,6 @@
   <Folder Name="/src/">
     <Project Path="src/SyntheticFaceTracking.FaceModule/SyntheticFaceTracking.FaceModule.csproj" />
     <Project Path="src/SyntheticFaceTracking.Recorder/SyntheticFaceTracking.Recorder.csproj" />
+    <Project Path="src/SyntheticFaceTracking.Updater/SyntheticFaceTracking.Updater.csproj" />
   </Folder>
 </Solution>

@@ -3,30 +3,29 @@
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()]
-    [string]$Version
+    [string]$Version,
+
+    [switch]$Installer,
+
+    [string]$MakeNsis = (Join-Path -Path ${env:ProgramFiles(x86)} -ChildPath 'NSIS\makensis.exe')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-function Invoke-ModuleBuild {
+function Invoke-DotnetProcess {
     [CmdletBinding()]
     [OutputType([void])]
     param(
-        [Parameter(Mandatory)] [string]$Project,
-        [Parameter(Mandatory)] [string]$Output,
-        [Parameter(Mandatory)] [string]$ReleaseVersion
+        [Parameter(Mandatory)] [string[]]$Arguments,
+        [Parameter(Mandatory)] [string]$Label
     )
 
     $start = [Diagnostics.ProcessStartInfo]::new('dotnet')
     $start.WorkingDirectory = $PSScriptRoot
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    $arguments = @(
-        'build', $Project, '-c', 'Release', '--artifacts-path', $Output, '--nologo',
-        '-p:RestoreLockedMode=true', "-p:Version=$ReleaseVersion"
-    )
-    foreach ($argument in $arguments) {
+    foreach ($argument in $Arguments) {
         $start.ArgumentList.Add($argument)
     }
 
@@ -34,10 +33,10 @@ function Invoke-ModuleBuild {
     try {
         if (-not $process.WaitForExit(300000)) {
             $process.Kill($true)
-            throw 'The Release build took longer than five minutes.'
+            throw "The $Label took longer than five minutes."
         }
         if ($process.ExitCode -ne 0) {
-            throw "dotnet build failed with exit code $($process.ExitCode)"
+            throw "dotnet $Label failed with exit code $($process.ExitCode)"
         }
     } finally {
         $process.Dispose()
@@ -67,7 +66,12 @@ $path = Join-Path $build $name
 $temporary = Join-Path $build ([IO.Path]::GetRandomFileName())
 $work = [IO.Directory]::CreateTempSubdirectory()
 try {
-    Invoke-ModuleBuild -Project $project -Output $work.FullName -ReleaseVersion $Version
+    $moduleArgs = @(
+        'build', $project, '-c', 'Release', '--artifacts-path', $work.FullName, '--nologo',
+        '-p:RestoreLockedMode=true', "-p:Version=$Version"
+    )
+    Invoke-DotnetProcess -Arguments $moduleArgs -Label 'Release build'
+
     $bin = Join-Path $work.FullName 'bin/SyntheticFaceTracking.FaceModule/release'
     $dll = Join-Path $bin $manifest.DllFileName
     $assembly = [Reflection.AssemblyName]::GetAssemblyName($dll)
@@ -91,17 +95,24 @@ try {
         $files[$file] = Join-Path $PSScriptRoot $file
     }
 
+    $stageModule = [IO.Directory]::CreateDirectory((Join-Path $work.FullName 'module-payload')).FullName
     $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($part in $files.GetEnumerator()) {
+            $bytes = [IO.File]::ReadAllBytes($part.Value)
             $entry = $zip.CreateEntry($part.Key)
             $entry.LastWriteTime = [DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
             $stream = $entry.Open()
             try {
-                $bytes = [IO.File]::ReadAllBytes($part.Value)
                 $stream.Write($bytes, 0, $bytes.Length)
             } finally {
                 $stream.Dispose()
+            }
+
+            if ($Installer) {
+                $destPath = Join-Path $stageModule ($part.Key.Replace('/', '\'))
+                $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $destPath))
+                [IO.File]::WriteAllBytes($destPath, $bytes)
             }
         }
     } finally {
@@ -113,9 +124,44 @@ try {
     [IO.File]::Move($temporary, $path, $true)
     [IO.File]::Move("$temporary.sha256", "$path.sha256", $true)
     Write-Output "$path`nSHA256 $hash"
+
+    if ($Installer) {
+        $updaterProject = Join-Path $PSScriptRoot 'src/SyntheticFaceTracking.Updater'
+        $updaterOut = [IO.Directory]::CreateDirectory((Join-Path $work.FullName 'updater-publish')).FullName
+        $publishArgs = @(
+            'publish', $updaterProject, '-c', 'Release', '-r', 'win-x64',
+            '--artifacts-path', $work.FullName, '-o', $updaterOut, '--nologo',
+            '-p:RestoreLockedMode=true', "-p:Version=$Version"
+        )
+        Invoke-DotnetProcess -Arguments $publishArgs -Label 'Updater NativeAOT publish'
+
+        $updaterExe = Join-Path $updaterOut 'SyntheticFaceTracking.Updater.exe'
+        if (-not (Test-Path -LiteralPath $updaterExe -PathType Leaf)) {
+            throw "Updater publish did not write '$updaterExe'."
+        }
+
+        $setupOut = Join-Path $build "SyntheticFaceTracking-Setup-$Version.exe"
+        $buildInstaller = Join-Path $PSScriptRoot 'installer/build.ps1'
+        $installerArgs = @{
+            ModulePayload = $stageModule
+            UpdaterBinary = $updaterExe
+            Version       = $Version
+            OutFile       = $setupOut
+            MakeNsis      = $MakeNsis
+        }
+        $global:LASTEXITCODE = 0
+        & $buildInstaller @installerArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "installer/build.ps1 failed with exit code $LASTEXITCODE"
+        }
+    }
 } finally {
-    [IO.File]::Delete($temporary)
-    [IO.File]::Delete("$temporary.sha256")
+    if (Test-Path -LiteralPath $temporary -PathType Leaf) {
+        [IO.File]::Delete($temporary)
+    }
+    if (Test-Path -LiteralPath "$temporary.sha256" -PathType Leaf) {
+        [IO.File]::Delete("$temporary.sha256")
+    }
     $work.Delete($true)
 }
 

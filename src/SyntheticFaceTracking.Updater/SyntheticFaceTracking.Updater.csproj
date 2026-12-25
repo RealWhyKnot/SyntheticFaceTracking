@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <AssemblyName>SyntheticFaceTracking.Updater</AssemblyName>
+    <RootNamespace>SyntheticFaceTracking.Updater</RootNamespace>
+    <ManifestText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\..\SyntheticFaceTracking.FaceModule\module.json'))</ManifestText>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match('$(ManifestText)', '&quot;Version&quot;\s*:\s*&quot;([0-9.]+)&quot;').Groups[1].Value)</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <ApplicationIcon>..\..\installer\icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <StripSymbols>true</StripSymbols>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+  </PropertyGroup>
+
+</Project>

@@ -82,6 +82,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Set up NSIS
+        uses: RealWhyKnot/workflows/setup-nsis@v1
+        with:
+          version: '3.12'
+
       - name: Verify build and formatting
         shell: pwsh
         run: |
@@ -90,17 +95,22 @@ jobs:
           dotnet format SyntheticFaceTracking.slnx --verify-no-changes --no-restore
           if ($LASTEXITCODE -ne 0) { throw "dotnet format check failed ($LASTEXITCODE)" }
 
-      - name: Package module
+      - name: Package module and installer
         id: package
         shell: pwsh
         run: |
           $global:LASTEXITCODE = 0
-          ./package.ps1 -Version $env:RELEASE_VERSION
+          ./package.ps1 -Version $env:RELEASE_VERSION -Installer
           if ($LASTEXITCODE -ne 0) { throw "package.ps1 failed ($LASTEXITCODE)" }
-          $name = "SyntheticFaceTracking-$($env:RELEASE_VERSION).zip"
-          $zip = "build/$name"
+          $zipName = "SyntheticFaceTracking-$($env:RELEASE_VERSION).zip"
+          $zip = "build/$zipName"
+          $setupName = "SyntheticFaceTracking-Setup-$($env:RELEASE_VERSION).exe"
+          $setup = "build/$setupName"
           if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
             throw "package.ps1 did not write $zip"
+          }
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
+            throw "package.ps1 did not write $setup"
           }
           $contents = 'build/contents'
           if (Test-Path -LiteralPath $contents) {
@@ -108,22 +118,52 @@ jobs:
           }
           Expand-Archive -LiteralPath $zip -DestinationPath $contents -Force
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=$zip"
-          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "name=$name"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip_name=$zipName"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "setup=$setup"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "setup_name=$setupName"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "contents=$contents"
 
-      - name: Checksums
-        id: checksums
+      - name: Smoke test installer
+        shell: pwsh
+        env:
+          SETUP_PATH: ${{ steps.package.outputs.setup }}
+          MODULE_CONTENTS: ${{ steps.package.outputs.contents }}
+        run: |
+          $global:LASTEXITCODE = 0
+          ./installer/test.ps1 -Setup $env:SETUP_PATH -ModuleContents $env:MODULE_CONTENTS -Version $env:RELEASE_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "installer/test.ps1 failed ($LASTEXITCODE)" }
+
+      - name: ZIP checksums
+        id: zip_checksums
         uses: RealWhyKnot/workflows/checksums@v1
         with:
           archives: ${{ steps.package.outputs.zip }}
           contents: ${{ steps.package.outputs.contents }}
           sidecar: 'true'
 
+      - name: Installer checksums
+        id: setup_checksums
+        uses: RealWhyKnot/workflows/checksums@v1
+        with:
+          archives: ${{ steps.package.outputs.setup }}
+          sidecar: 'true'
+
+      - name: Release checksum table
+        id: checksum_table
+        uses: RealWhyKnot/workflows/checksums@v1
+        with:
+          archives: |
+            ${{ steps.package.outputs.setup }}
+            ${{ steps.package.outputs.zip }}
+          manifest: 'false'
+
       - name: Manifest checksums
         id: manifest_checksums
         uses: RealWhyKnot/workflows/checksums@v1
         with:
-          archives: ${{ steps.checksums.outputs.manifests }}
+          archives: |
+            ${{ steps.setup_checksums.outputs.manifests }}
+            ${{ steps.zip_checksums.outputs.manifests }}
           manifest: 'false'
           sidecar: 'true'
 
@@ -136,9 +176,11 @@ jobs:
           extra: |
             ## Install
 
-            Download `${{ steps.package.outputs.name }}`, leave it zipped, and choose **Module Registry -> Install from .zip** in VRCFaceTracking.
+            Run `${{ steps.package.outputs.setup_name }}` to install the module and add **Update Synthetic Face Tracking** to your Start menu.
 
-            ${{ steps.checksums.outputs.table }}
+            To install manually in VRCFaceTracking instead, download `${{ steps.package.outputs.zip_name }}`, leave it zipped, and choose **Module Registry -> Install from .zip**.
+
+            ${{ steps.checksum_table.outputs.table }}
 
       - name: Publish release
         uses: RealWhyKnot/workflows/publish-release@v1
@@ -149,12 +191,15 @@ jobs:
           target: ${{ needs.validate.outputs.sha }}
           prerelease: ${{ needs.validate.outputs.prerelease }}
           draft-first: 'true'
-          verify-asset: ${{ steps.package.outputs.name }}
-          verify-sha256: ${{ steps.checksums.outputs.sha256 }}
+          verify-asset: ${{ steps.package.outputs.setup_name }}
+          verify-sha256: ${{ steps.setup_checksums.outputs.sha256 }}
           assets: |
+            ${{ steps.package.outputs.setup }}
             ${{ steps.package.outputs.zip }}
-            ${{ steps.checksums.outputs.manifests }}
-            ${{ steps.checksums.outputs.sidecars }}
+            ${{ steps.setup_checksums.outputs.manifests }}
+            ${{ steps.zip_checksums.outputs.manifests }}
+            ${{ steps.setup_checksums.outputs.sidecars }}
+            ${{ steps.zip_checksums.outputs.sidecars }}
             ${{ steps.manifest_checksums.outputs.sidecars }}
 
       - name: Remove partial draft on failure

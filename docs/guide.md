@@ -3,9 +3,10 @@
 ## Install
 
 1. On a Windows x64 PC, [set up VRCFaceTracking and enable OSC](https://docs.vrcft.io/docs/intro/getting-started). Use an avatar with face tracking support.
-2. Open **Module Registry** in VRCFaceTracking and choose **Install from .zip**.
-3. Select `SyntheticFaceTracking-<version>.zip` and restart VRCFaceTracking.
-4. Check that **Synthetic Face Tracking** appears. Keep VRChat or SteamVR’s **VR View** visible on your desktop.
+2. Run `SyntheticFaceTracking-Setup-<version>.exe` from [Releases](https://github.com/RealWhyKnot/SyntheticFaceTracking/releases/latest). If VRCFaceTracking is open, Setup offers to close it first.
+3. Start VRCFaceTracking and confirm that **Synthetic Face Tracking** appears. Keep VRChat or SteamVR’s **VR View** visible on your desktop.
+
+If you’d rather install the ZIP yourself, open **Module Registry** in VRCFaceTracking, choose **Install from .zip**, select `SyntheticFaceTracking-<version>.zip`, and restart VRCFaceTracking.
 
 In a VRChat mirror, say “oh” and “ee” to see your lips change shape. Face a moving avatar, then look at a still scene. The eyes should settle once the movement stops.
 
@@ -49,12 +50,14 @@ The host decides which module supplies each input. If you have hardware tracking
 
 ## Update or remove
 
-Install a newer ZIP the same way. Settings live outside the module folder, so updates leave them in place.
+Open **Update Synthetic Face Tracking** from your Start menu to check GitHub Releases for a newer version. The updater verifies the download size and SHA-256 checksum against the release’s `.integrity.tsv` manifest, offers to close VRCFaceTracking if it’s open, and updates both the module and itself. You can switch between the stable and beta channels from the up-to-date dialog or pass `--check`, `--update`, or `--channel beta` on the command line.
 
-For a manual install, exit VRCFaceTracking, create the folder below and extract the contents of the ZIP directly into it. Restart the host.
+Settings live outside the module folder, so updates leave them in place. You can also update by running a newer Setup file or installing a newer ZIP in VRCFaceTracking.
+
+For a manual install, exit VRCFaceTracking, create the folder below, and extract the contents of the ZIP directly into it. Restart the host.
 
 ```text
 %APPDATA%\VRCFaceTracking\CustomLibs\f5a7c3d2-6b1e-4c8f-9a40-2e7d81b6c935\
 ```
 
-To uninstall, remove the module in VRCFaceTracking or close it and delete only that folder. You can also delete `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking` if you no longer need your settings or custom model.
+To uninstall, open **Installed apps** in Windows Settings and remove **Synthetic Face Tracking**. The uninstaller removes the module and updater and asks whether to keep or delete `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking`. If you installed manually from a ZIP, remove the module in VRCFaceTracking or close it and delete only the `CustomLibs\f5a7c3d2-6b1e-4c8f-9a40-2e7d81b6c935` folder.

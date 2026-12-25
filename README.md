@@ -14,14 +14,15 @@ Synthetic Face Tracking is a local Windows x64 module for [VRCFaceTracking](http
 
 ## Download
 
-Download `SyntheticFaceTracking-<version>.zip` from [Releases](https://github.com/RealWhyKnot/SyntheticFaceTracking/releases/latest) and leave it zipped. Each release includes a `.zip.sha256` checksum and an `.integrity.tsv` manifest.
+Download `SyntheticFaceTracking-Setup-<version>.exe` from [Releases](https://github.com/RealWhyKnot/SyntheticFaceTracking/releases/latest) for the installer and Start menu updater. If you prefer installing inside VRCFaceTracking yourself, grab `SyntheticFaceTracking-<version>.zip` instead and leave it zipped. Each download comes with a `.sha256` checksum and an `.integrity.tsv` manifest.
 
 ## Install
 
 1. [Set up VRCFaceTracking and enable OSC in VRChat](https://docs.vrcft.io/docs/intro/getting-started) with a face-tracking avatar.
-2. In VRCFaceTracking, open **Module Registry → Install from .zip**.
-3. Pick the ZIP file and restart VRCFaceTracking.
-4. Speak in front of a mirror. Keep VRChat or SteamVR’s **VR View** visible on your desktop so the eye tracker can see the game window.
+2. Run `SyntheticFaceTracking-Setup-<version>.exe` and start VRCFaceTracking when Setup finishes.
+3. Speak in front of a mirror. Keep VRChat or SteamVR’s **VR View** visible on your desktop so the eye tracker can see the game window.
+
+To check for updates later, open **Update Synthetic Face Tracking** from your Start menu or run a newer installer. Updates verify the release checksums and keep your settings intact. You can also install the `.zip` directly from **Module Registry → Install from .zip** in VRCFaceTracking.
 
 ## How it works
 
@@ -45,17 +46,17 @@ See the [settings and troubleshooting guide](docs/guide.md) for every option, ma
 
 ## Privacy
 
-Everything runs on your PC. The module makes no network requests and writes no audio or screenshots to disk. Muting yourself in VRChat leaves your Windows mic open. Set `mouth_tracking` to `false` or disable the module if you don’t want it listening. Read [docs/privacy.md](docs/privacy.md) for exact details on what the module reads.
+Tracking runs locally on your PC. The VRCFaceTracking module makes no network requests and writes no audio or screenshots to disk. Only the separate **Update Synthetic Face Tracking** tool contacts GitHub Releases when you open it. Muting yourself in VRChat leaves your Windows mic open. Set `mouth_tracking` to `false` or disable the module if you don’t want it listening. Read [docs/privacy.md](docs/privacy.md) for exact details on what each component reads.
 
 ## Build from source
 
-Requires Windows x64, the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (10.0.404 or later), and [PowerShell 7.6 or later](https://github.com/PowerShell/PowerShell/releases). From the repository root:
+Requires Windows x64, the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (10.0.404), and [PowerShell 7.6 or later](https://github.com/PowerShell/PowerShell/releases). From the repository root:
 
 ```powershell
 pwsh -File .\package.ps1
 ```
 
-The first build downloads locked NuGet packages and a SHA-256-verified VRCFaceTracking reference assembly. The release ZIP and `.zip.sha256` checksum appear in `build\`. Building the module doesn’t need Python.
+The first build downloads locked NuGet packages and a SHA-256-verified VRCFaceTracking reference assembly. The module ZIP and `.zip.sha256` checksum appear in `build\`. Pass `-Installer` with Visual Studio C++ build tools and [NSIS 3](https://nsis.sourceforge.io) installed to also build the standalone updater and `SyntheticFaceTracking-Setup-<version>.exe`. Building the module doesn’t need Python.
 
 To retrain the speech model from the BEAT dataset or inspect optional Virtual Desktop recorder sessions, see [docs/model.md](docs/model.md).
 
