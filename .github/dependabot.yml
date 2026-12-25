@@ -23,6 +23,9 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: Microsoft.Extensions.Logging.Abstractions
+        versions: [">=11.0.0"]
     groups:
       nuget:
         update-types: [minor, patch]
@@ -36,6 +39,8 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: torch
     groups:
       python:
         update-types: [minor, patch]
