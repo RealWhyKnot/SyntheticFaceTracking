@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 from output import atomic_output
+from phonemes import parse_emotion
 from session_format import EXPRESSION_COUNT, SAMPLE_RATE
 
 if TYPE_CHECKING:
@@ -25,6 +26,9 @@ class Clip:
     face: FloatArray
     valid: BoolArray
     channels: BoolArray
+    stem: str = ""
+    phones: NDArray[np.int16] | None = None
+    emotion: int = 0
 
     def __post_init__(self) -> None:
         frames = len(self.face)
@@ -54,4 +58,6 @@ def load_clip(path: Path) -> Clip:
             face=data["face"].astype(np.float32),
             valid=data["valid"],
             channels=data["channels"],
+            stem=path.stem,
+            emotion=parse_emotion(path.stem),
         )

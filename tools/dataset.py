@@ -9,13 +9,18 @@ from pathlib import Path
 import numpy as np
 import torch
 from align import face_delays, lag_curve, shift_face
+from augment import augment_waveforms
 from clips import FACE_RATE, SAMPLES_PER_FRAME, Clip, FloatArray, load_clip
 from expressions import MOUTH_COLUMNS
+from numpy.typing import NDArray
+from phonemes import frame_phones
 from sessions import SessionError, load_session, usable_sessions
 from torch import Tensor
 
 LOG = logging.getLogger(__name__)
 OUTPUT_COLUMNS = list(MOUTH_COLUMNS)
+DEV_SPEAKERS = ("beat-5", "beat-7", "beat-11", "beat-20")
+TEST_SPEAKERS = ("beat-4", "beat-12", "beat-21", "beat-28")
 HOLDOUT_BLOCK_S = 60
 HOLDOUT_EVERY = 8
 MIN_VALID_SHARE = 0.5
@@ -37,6 +42,7 @@ class Aligned:
 class Split:
     train: list[Clip]
     held_out: list[Clip]
+    test: list[Clip] | None = None
 
 
 @dataclass
@@ -44,6 +50,10 @@ class Batch:
     audio: Tensor
     face: Tensor
     weight: Tensor
+    phones: Tensor | None = None
+    emotion: Tensor | None = None
+    clean_audio: Tensor | None = None
+    is_silent: Tensor | None = None
 
 
 def align_clips(clips: list[Clip], lookahead: int) -> Aligned:
@@ -92,7 +102,35 @@ def normalise_speaker_reach(clips: list[Clip]) -> None:
             clip.face = np.clip(clip.face * gain, 0.0, 1.0).astype(np.float32)
 
 
-def load_beat(root: Path, held_out: Iterable[str], lookahead: int) -> Split:
+def _attach_phones(clips: list[Clip], textgrids_dir: Path, lookahead: int) -> int:
+    if not textgrids_dir.is_dir():
+        return 0
+    matched = 0
+
+    def load_one(clip: Clip) -> Clip:
+        if not clip.stem:
+            return clip
+        path = textgrids_dir / f"{clip.stem}.TextGrid"
+        if not path.is_file():
+            return clip
+        return replace(clip, phones=frame_phones(path, len(clip.face), lookahead))
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        updated = list(pool.map(load_one, clips))
+    for index, clip in enumerate(updated):
+        clips[index] = clip
+        if clip.phones is not None:
+            matched += 1
+    return matched
+
+
+def load_beat(
+    root: Path,
+    held_out: Iterable[str],
+    lookahead: int,
+    test_speakers: Iterable[str] = (),
+    textgrids_dir: Path | None = None,
+) -> Split:
     paths = sorted(root.glob("*.npz"))
     if not paths:
         raise SystemExit(f"no clips in {root}, run fetch_beat.py first")
@@ -101,12 +139,18 @@ def load_beat(root: Path, held_out: Iterable[str], lookahead: int) -> Split:
     aligned = align_clips(clips, lookahead)
     clips = aligned.clips
     LOG.info("%d clips, face delay median %.0f ms", len(clips), aligned.median_delay_ms())
+    tg_dir = textgrids_dir if textgrids_dir is not None else root / "textgrids"
+    matched_tg = _attach_phones(clips, tg_dir, lookahead)
+    if matched_tg:
+        LOG.info("loaded phoneme labels for %d/%d clips", matched_tg, len(clips))
     subtract_rest_pose(clips)
-    unseen = set(held_out)
-    train = [clip for clip in clips if clip.speaker not in unseen]
-    val = [clip for clip in clips if clip.speaker in unseen]
+    val_set = set(held_out)
+    test_set = set(test_speakers) - val_set
+    train = [clip for clip in clips if clip.speaker not in val_set and clip.speaker not in test_set]
+    val = [clip for clip in clips if clip.speaker in val_set]
+    test = [clip for clip in clips if clip.speaker in test_set] if test_set else None
     normalise_speaker_reach(train)
-    return Split(train, val)
+    return Split(train, val, test)
 
 
 def split_minutes(clip: Clip) -> Split:
@@ -147,12 +191,22 @@ class Windows:
         self.frames = frames
         self.device = device
         self.random = np.random.default_rng(seed)
-        self.audio = torch.as_tensor(np.concatenate([clip.audio for clip in usable]))
-        self.face = torch.as_tensor(
-            np.concatenate([clip.face[:, OUTPUT_COLUMNS].astype(np.float16) for clip in usable])
+        self.audio = np.concatenate([clip.audio for clip in usable])
+        self.face = np.concatenate([clip.face[:, OUTPUT_COLUMNS].astype(np.float16) for clip in usable])
+        self.valid = np.concatenate([clip.valid for clip in usable])
+        self.channels = np.stack([clip.channels[OUTPUT_COLUMNS] for clip in usable])
+        self.has_phones = any(clip.phones is not None for clip in usable)
+        self.phones = (
+            np.concatenate(
+                [
+                    clip.phones if clip.phones is not None else np.zeros(len(clip.face), dtype=np.int16)
+                    for clip in usable
+                ]
+            )
+            if self.has_phones
+            else None
         )
-        self.valid = torch.as_tensor(np.concatenate([clip.valid for clip in usable]))
-        self.channels = torch.as_tensor(np.stack([clip.channels[OUTPUT_COLUMNS] for clip in usable]))
+        self.emotions = np.array([clip.emotion for clip in usable], dtype=np.int64)
         lengths = np.array([len(clip.face) for clip in usable])
         self.first = np.concatenate([[0], np.cumsum(lengths)[:-1]])
         self.room = lengths - frames
@@ -162,81 +216,57 @@ class Windows:
             mine = speakers == speaker
             share[mine] = self.room[mine] / self.room[mine].sum()
         self.share = share / share.sum()
+        self._buf_size = 0
+        self._audio_buf = np.empty((0, 0), dtype=np.int16)
+        self._face_buf = np.empty((0, 0, 0), dtype=np.float16)
+        self._valid_buf = np.empty((0, 0), dtype=np.bool_)
+        self._phones_buf: NDArray[np.int16] | None = None
 
     def spread(self) -> Tensor:
-        return self.face[self.valid].float().std(dim=0).clamp_min(0.01).to(self.device)
+        return torch.as_tensor(self.face[self.valid], dtype=torch.float32).std(dim=0).clamp_min(0.01).to(self.device)
 
     def draw(self, size: int) -> Batch:
         picks = self.random.choice(len(self.share), size, p=self.share)
         starts = self.first[picks] + (self.random.random(size) * (self.room[picks] + 1)).astype(np.int64)
-        rows = torch.as_tensor(starts)[:, None] + torch.arange(self.frames)
-        samples = torch.as_tensor(starts * SAMPLES_PER_FRAME)[:, None] + torch.arange(self.frames * SAMPLES_PER_FRAME)
-        weight = self.valid[rows][:, :, None] & self.channels[torch.as_tensor(picks)][:, None, :]
+        sample_len = self.frames * SAMPLES_PER_FRAME
+        if size != self._buf_size:
+            self._buf_size = size
+            self._audio_buf = np.empty((size, sample_len), dtype=np.int16)
+            self._face_buf = np.empty((size, self.frames, len(OUTPUT_COLUMNS)), dtype=np.float16)
+            self._valid_buf = np.empty((size, self.frames), dtype=np.bool_)
+            self._phones_buf = np.empty((size, self.frames), dtype=np.int16) if self.phones is not None else None
+        for index, start in enumerate(starts):
+            offset = int(start)
+            audio_offset = offset * SAMPLES_PER_FRAME
+            self._audio_buf[index] = self.audio[audio_offset : audio_offset + sample_len]
+            self._face_buf[index] = self.face[offset : offset + self.frames]
+            self._valid_buf[index] = self.valid[offset : offset + self.frames]
+            if self._phones_buf is not None and self.phones is not None:
+                self._phones_buf[index] = self.phones[offset : offset + self.frames]
+        weight_buf = self._valid_buf[:, :, None] & self.channels[picks][:, None, :]
+        phones = (
+            torch.as_tensor(self._phones_buf).to(self.device, dtype=torch.long)
+            if self._phones_buf is not None
+            else None
+        )
+        emotion = torch.as_tensor(self.emotions[picks]).to(self.device, dtype=torch.long)
         return Batch(
-            self.audio[samples].to(self.device).float() / 32768.0,
-            self.face[rows].to(self.device).float(),
-            weight.to(self.device).float(),
+            torch.as_tensor(self._audio_buf).to(self.device).float() / 32768.0,
+            torch.as_tensor(self._face_buf).to(self.device).float(),
+            torch.as_tensor(weight_buf).to(self.device).float(),
+            phones=phones,
+            emotion=emotion,
         )
 
 
-def augment(batch: Batch) -> Batch:
-    audio, face, weight = batch.audio, batch.face, batch.weight
-    size, count = audio.shape
-    frames = count // SAMPLES_PER_FRAME
-    device = audio.device
-    blocks = audio.reshape(size, frames, SAMPLES_PER_FRAME)
-    level = blocks.square().mean(-1).sqrt()
-
-    voiced = torch.quantile(level, 0.90, dim=1, keepdim=True)
-    has_voice = voiced > 0.005
-    wanted = 10.0 ** ((torch.rand(size, 1, device=device) * 28.0 - 40.0) / 20.0)
-    gain = torch.where(has_voice, wanted / voiced.clamp_min(1e-4), torch.ones_like(voiced))
-    blocks = blocks * gain[:, :, None]
-
-    gate = torch.quantile(level * gain, 0.30, dim=1, keepdim=True)
-    gated = torch.rand(size, 1, device=device) < 0.40
-    blocks = torch.where((gated & (level * gain < gate))[:, :, None], 0.0, blocks)
-    audio = blocks.reshape(size, count)
-
-    tilt = (torch.rand(size, 1, device=device) - 0.5) * 0.8
-    audio = audio + tilt * torch.nn.functional.pad(audio[:, :-1], (1, 0))
-
-    noise_db = -(torch.rand(size, 1, device=device) * 35.0 + 12.0)
-    noisy = (torch.rand(size, 1, device=device) < 0.50).float()
-    raw_noise = torch.randn_like(audio)
-    pink = (raw_noise + torch.nn.functional.pad(raw_noise[:, :-1], (1, 0))) * 0.707
-    use_pink = (torch.rand(size, 1, device=device) < 0.5).float()
-    noise = use_pink * pink + (1.0 - use_pink) * raw_noise
-    audio = audio + noisy * noise * wanted * 10.0 ** (noise_db / 20.0)
-
-    silent_roll = torch.rand(size, 1, device=device)
-    is_silent = silent_roll < 0.06
-    is_zero = silent_roll < 0.02
-    is_white = (silent_roll >= 0.02) & (silent_roll < 0.04)
-    hum_amp = torch.where(
-        is_zero,
-        torch.zeros_like(silent_roll),
-        10.0 ** ((torch.rand(size, 1, device=device) * 35.0 - 75.0) / 20.0),
+def augment(batch: Batch, mic_corrupt: bool = True) -> Batch:
+    out = augment_waveforms(batch.audio, batch.face, batch.weight, batch.phones, mic_corrupt=mic_corrupt)
+    return Batch(
+        audio=out.noisy_audio,
+        face=out.face,
+        weight=out.weight,
+        phones=out.phones,
+        emotion=batch.emotion,
+        clean_audio=out.clean_audio,
+        is_silent=out.is_silent,
     )
-    room_raw = torch.randn_like(audio)
-    room_pink = (room_raw + torch.nn.functional.pad(room_raw[:, :-1], (1, 0))) * 0.707
-    silent_audio = torch.where(is_white, room_raw, room_pink) * hum_amp
-    audio = torch.where(is_silent, silent_audio, audio)
-    silent_frames = is_silent[:, :, None]
-    face = torch.where(silent_frames, torch.zeros_like(face), face)
-    weight = torch.where(silent_frames, torch.ones_like(weight), weight)
-
-    if frames > WARMUP_FRAMES + 90:
-        do_mute = (~is_silent) & (torch.rand(size, 1, device=device) < 0.08)
-        grid = torch.arange(frames, device=device)[None, :]
-        start = torch.randint(WARMUP_FRAMES, frames - 90, (size, 1), device=device)
-        span = torch.randint(50, min(120, frames - WARMUP_FRAMES), (size, 1), device=device)
-        in_mute = do_mute & (grid >= start) & (grid < start + span)
-        in_release = do_mute & (grid >= start) & (grid < start + 15)
-        in_zero = do_mute & (grid >= start + 15) & (grid < start + span)
-        audio = torch.where(in_mute.repeat_interleave(SAMPLES_PER_FRAME, dim=1), torch.zeros_like(audio), audio)
-        face = torch.where(in_zero[:, :, None], torch.zeros_like(face), face)
-        weight = torch.where(in_release[:, :, None], torch.zeros_like(weight), weight)
-        weight = torch.where(in_zero[:, :, None], torch.ones_like(weight), weight)
-
-    return Batch(audio.clamp(-1.0, 1.0), face, weight)

@@ -103,9 +103,15 @@ class SpeechFace(nn.Module):
 
     @override
     def forward(self, audio: Tensor) -> Tensor:
-        return self.from_mel(self.features(audio))
+        return self.decode(self.output_drop(self.encode_hidden(audio)))
+
+    def encode_hidden(self, audio: Tensor) -> Tensor:
+        return self.from_mel_hidden(self.features(audio))
 
     def from_mel(self, mel: Tensor) -> Tensor:
+        return self.decode(self.output_drop(self.from_mel_hidden(mel)))
+
+    def from_mel_hidden(self, mel: Tensor) -> Tensor:
         normalised = (mel - self.get_buffer("mean")) * self.get_buffer("scale")
         parts: list[Tensor] = [normalised]
         if self.shape.cmn_alpha > 0.0:
@@ -120,4 +126,21 @@ class SpeechFace(nn.Module):
         hidden = nn.functional.silu(self.encode(transposed).transpose(1, 2))
         remembered: Tensor
         remembered, _ = self.memory(hidden)
-        return self.decode(self.output_drop(remembered))
+        return remembered
+
+
+@dataclass(frozen=True)
+class AuxPredictions:
+    phones: Tensor
+    emotions: Tensor
+
+
+class AuxHeads(nn.Module):
+    def __init__(self, hidden: int, phone_count: int, emotion_count: int) -> None:
+        super().__init__()
+        self.phone = nn.Linear(hidden, phone_count)
+        self.emotion = nn.Linear(hidden, emotion_count)
+
+    @override
+    def forward(self, hidden: Tensor) -> AuxPredictions:
+        return AuxPredictions(self.phone(hidden), self.emotion(hidden))

@@ -83,4 +83,4 @@ def shift_face(clip: Clip, delay: int) -> Clip:
         valid[-delay:] = False
     else:
         valid[:-delay] = False
-    return Clip(clip.speaker, clip.audio, face, valid, clip.channels)
+    return Clip(clip.speaker, clip.audio, face, valid, clip.channels, clip.stem, clip.phones, clip.emotion)

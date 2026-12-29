@@ -21,6 +21,7 @@ import numpy as np
 from clips import FACE_RATE, SAMPLE_RATE, SAMPLES_PER_FRAME, Clip, save_clip
 from expressions import ARKIT_TO_VD, EXPRESSIONS, INDEX
 from numpy.typing import NDArray
+from output import atomic_output
 from scipy.io import wavfile
 from scipy.signal import resample_poly
 
@@ -90,6 +91,7 @@ class SourceClip:
     name: str
     audio_hash: str
     capture_hash: str
+    textgrid_hash: str | None = None
 
     def destination(self, output: Path) -> Path:
         leaf = Path(self.name).name
@@ -98,6 +100,16 @@ class SourceClip:
         target = (output / f"{leaf}.npz").resolve()
         if not target.is_relative_to(output.resolve()):
             raise ValueError(f"clip path escapes output directory: {self.name}")
+        return target
+
+    def textgrid_destination(self, output: Path) -> Path:
+        leaf = Path(self.name).name
+        if not leaf or leaf in {".", ".."}:
+            raise ValueError(f"unsafe clip filename: {self.name}")
+        folder = (output / "textgrids").resolve()
+        target = (folder / f"{leaf}.TextGrid").resolve()
+        if not target.is_relative_to(folder):
+            raise ValueError(f"textgrid path escapes output directory: {self.name}")
         return target
 
 
@@ -117,10 +129,15 @@ def list_clips() -> list[SourceClip]:
     hashes = {
         item["rfilename"]: item["lfs"]["sha256"]
         for item in files
-        if _is_safe_remote_path(item["rfilename"]) and item["rfilename"].endswith((".json", ".wav"))
+        if _is_safe_remote_path(item["rfilename"]) and item["rfilename"].endswith((".json", ".wav", ".TextGrid"))
     }
     clips = [
-        SourceClip(name, hashes[name + ".wav"], hashes[name + ".json"])
+        SourceClip(
+            name,
+            hashes[name + ".wav"],
+            hashes[name + ".json"],
+            hashes.get(name + ".TextGrid"),
+        )
         for name in sorted(key.removesuffix(".json") for key in hashes if key.endswith(".json"))
         if name + ".wav" in hashes
     ]
@@ -185,11 +202,18 @@ def fetch_checked(filename: str, expected: str) -> bytes:
     return data
 
 
-def fetch_clip(clip: SourceClip, output: Path) -> None:
-    speaker = "beat-" + clip.name.rsplit("/", 2)[-2]
-    audio = fetch_checked(f"{clip.name}.wav", clip.audio_hash)
-    capture = fetch_checked(f"{clip.name}.json", clip.capture_hash)
-    save_clip(clip.destination(output), convert(speaker, audio, capture))
+def fetch_clip(clip: SourceClip, output: Path, with_textgrids: bool = False) -> None:
+    if not cached(clip.destination(output)):
+        speaker = "beat-" + clip.name.rsplit("/", 2)[-2]
+        audio = fetch_checked(f"{clip.name}.wav", clip.audio_hash)
+        capture = fetch_checked(f"{clip.name}.json", clip.capture_hash)
+        save_clip(clip.destination(output), convert(speaker, audio, capture))
+    if with_textgrids and clip.textgrid_hash is not None:
+        tg_path = clip.textgrid_destination(output)
+        if not (tg_path.is_file() and tg_path.stat().st_size > 0):
+            tg_bytes = fetch_checked(f"{clip.name}.TextGrid", clip.textgrid_hash)
+            with atomic_output(tg_path) as stream:
+                _ = stream.write(tg_bytes)
 
 
 def cached(path: Path) -> bool:
@@ -200,6 +224,15 @@ def cached(path: Path) -> bool:
         return False
 
 
+def _needs_fetch(clip: SourceClip, output: Path, with_textgrids: bool) -> bool:
+    if not cached(clip.destination(output)):
+        return True
+    if with_textgrids and clip.textgrid_hash is not None:
+        tg_path = clip.textgrid_destination(output)
+        return not (tg_path.is_file() and tg_path.stat().st_size > 0)
+    return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Download BEAT speech and face capture and convert it to training clips."
@@ -207,6 +240,7 @@ def main() -> int:
     _ = parser.add_argument("--output", type=Path, default=Path(__file__).parent.parent / "data" / "beat")
     _ = parser.add_argument("--workers", type=int, default=16)
     _ = parser.add_argument("--limit", type=int, default=0, help="stop after this many clips (0 = all)")
+    _ = parser.add_argument("--textgrids", action="store_true", help="also download SHA-256-verified TextGrid phones")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -215,11 +249,12 @@ def main() -> int:
     clips = list_clips()
     if args.limit:
         clips = clips[:: max(1, len(clips) // args.limit)][: args.limit]
-    todo = [clip for clip in clips if not cached(clip.destination(args.output))]
+    with_textgrids = bool(args.textgrids)
+    todo = [clip for clip in clips if _needs_fetch(clip, args.output, with_textgrids)]
     LOG.info("%d clips, %d to download", len(clips), len(todo))
     failures = 0
     with ThreadPoolExecutor(args.workers) as pool:
-        jobs = {pool.submit(fetch_clip, clip, args.output): clip.name for clip in todo}
+        jobs = {pool.submit(fetch_clip, clip, args.output, with_textgrids): clip.name for clip in todo}
         for done, job in enumerate(as_completed(jobs), start=1):
             error = job.exception()
             if error is not None:
