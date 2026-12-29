@@ -5,7 +5,9 @@ namespace SyntheticFaceTracking.FaceModule;
 
 internal sealed class FaceModel
 {
-    private const int Version = 2;
+    private const int SingleVersion = 2;
+    private const int EnsembleVersion = 3;
+    private const int MaxEnsembleMembers = 4;
     private const int MaxHeaderBytes = 1 << 20;
     private const long MaxModelBytes = 64L * 1024 * 1024;
     private const int MaxHidden = 2048;
@@ -15,59 +17,97 @@ internal sealed class FaceModel
     private const int MaxModelNameLength = 128;
     private const int MaxDelayMs = 1000;
 
-    private FaceModel(ModelHeader header, int inputChannels, WeightReader weights)
+    private FaceModel(FaceModelMember[] members)
     {
-        Header = header;
-        Mapper = new ExpressionMapper(header.Channels);
-        InputChannels = inputChannels;
-        Mean = weights.Read(MelFeatures.Bands);
-        Scale = weights.Read(MelFeatures.Bands);
-        Encode = weights.ReadMatrix(header.Hidden, header.ConvKernel * InputChannels, header.WeightBytes);
-        EncodeBias = weights.Read(header.Hidden);
-        var layers = new GruWeights[header.Layers];
-        for (int layer = 0; layer < layers.Length; layer++)
-        {
-            layers[layer] = new GruWeights(
-                weights.ReadMatrix(header.Hidden * 3, header.Hidden, header.WeightBytes),
-                weights.ReadMatrix(header.Hidden * 3, header.Hidden, header.WeightBytes),
-                weights.Read(header.Hidden * 3),
-                weights.Read(header.Hidden * 3));
-        }
-
-        Layers = layers;
-        Decode = weights.ReadMatrix(header.Outputs, header.Hidden, header.WeightBytes);
-        DecodeBias = weights.Read(header.Outputs);
-        weights.ExpectEnd();
+        Members = members;
+        Header = members[0].Header;
+        Mapper = new ExpressionMapper(Header.Channels);
     }
 
     public ModelHeader Header { get; }
 
     public ExpressionMapper Mapper { get; }
 
-    public int InputChannels { get; }
-
-    public float[] Mean { get; }
-
-    public float[] Scale { get; }
-
-    public Matrix Encode { get; }
-
-    public float[] EncodeBias { get; }
-
-    public IReadOnlyList<GruWeights> Layers { get; }
-
-    public Matrix Decode { get; }
-
-    public float[] DecodeBias { get; }
+    public IReadOnlyList<FaceModelMember> Members { get; }
 
     public static FaceModel Load(Stream stream)
     {
         byte[] prefix = new byte[12];
         stream.ReadExactly(prefix);
-        int headerBytes = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8));
+        if (!prefix.AsSpan(0, 4).SequenceEqual("SFTM"u8))
+        {
+            throw new InvalidDataException("not a Synthetic Face Tracking model this version can read");
+        }
+
+        int version = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(4));
+        int third = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8));
+        return version switch
+        {
+            SingleVersion => new FaceModel([LoadMemberBody(stream, third)]),
+            EnsembleVersion => LoadEnsemble(stream, third),
+            _ => throw new InvalidDataException("not a Synthetic Face Tracking model this version can read"),
+        };
+    }
+
+    private static FaceModel LoadEnsemble(Stream stream, int memberCount)
+    {
+        if (memberCount is < 1 or > MaxEnsembleMembers)
+        {
+            throw new InvalidDataException("not a Synthetic Face Tracking model this version can read");
+        }
+
+        var members = new FaceModelMember[memberCount];
+        long totalBytes = 12L;
+        byte[] lengthBuffer = new byte[4];
+        for (int index = 0; index < memberCount; index++)
+        {
+            stream.ReadExactly(lengthBuffer);
+            int memberBytes = BinaryPrimitives.ReadInt32LittleEndian(lengthBuffer);
+            if (memberBytes <= 12 || memberBytes > MaxModelBytes || totalBytes + 4L + memberBytes > MaxModelBytes)
+            {
+                throw new InvalidDataException("the model exceeds the maximum supported size");
+            }
+
+            if (stream.CanSeek && stream.Length - stream.Position < memberBytes)
+            {
+                throw new InvalidDataException("the model file size does not match its header");
+            }
+
+            totalBytes += 4L + memberBytes;
+            byte[] slice = new byte[memberBytes];
+            stream.ReadExactly(slice);
+            using var memberStream = new MemoryStream(slice, writable: false);
+            FaceModelMember member = LoadSingleMember(memberStream);
+            if (index > 0 && !HeadersCompatible(members[0].Header, member.Header))
+            {
+                throw new InvalidDataException("ensemble members do not share the same output layout");
+            }
+
+            members[index] = member;
+        }
+
+        return stream.ReadByte() < 0
+            ? new FaceModel(members)
+            : throw new InvalidDataException("the model file is longer than its header says");
+    }
+
+    private static FaceModelMember LoadSingleMember(Stream stream)
+    {
+        byte[] prefix = new byte[12];
+        stream.ReadExactly(prefix);
         if (!prefix.AsSpan(0, 4).SequenceEqual("SFTM"u8)
-            || BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(4)) != Version
-            || headerBytes is <= 0 or > MaxHeaderBytes)
+            || BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(4)) != SingleVersion)
+        {
+            throw new InvalidDataException("not a Synthetic Face Tracking model this version can read");
+        }
+
+        int headerBytes = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8));
+        return LoadMemberBody(stream, headerBytes);
+    }
+
+    private static FaceModelMember LoadMemberBody(Stream stream, int headerBytes)
+    {
+        if (headerBytes is <= 0 or > MaxHeaderBytes)
         {
             throw new InvalidDataException("not a Synthetic Face Tracking model this version can read");
         }
@@ -91,8 +131,14 @@ internal sealed class FaceModel
             }
         }
 
-        return new FaceModel(header, inputChannels, new WeightReader(stream));
+        return new FaceModelMember(header, inputChannels, new WeightReader(stream));
     }
+
+    private static bool HeadersCompatible(ModelHeader first, ModelHeader candidate) =>
+        first.Outputs == candidate.Outputs
+        && first.DelayMs == candidate.DelayMs
+        && first.Channels.SequenceEqual(candidate.Channels, StringComparer.Ordinal)
+        && first.Supported.SequenceEqual(candidate.Supported);
 
     private static long ComputePayloadBytes(ModelHeader header, int inputChannels)
     {

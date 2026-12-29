@@ -2,32 +2,32 @@ namespace SyntheticFaceTracking.FaceModule;
 
 internal sealed class ExpressionShaper
 {
-    private const float GateLow = 0.020f;
-    private const float GateHigh = 0.056f;
+    private const float GateLow = 0.025f;
+    private const float GateHigh = 0.072f;
     private const float SoftKneeStart = 0.72f;
     private const float SoftCeiling = 0.96f;
 
     private readonly float[] _gains;
-    private readonly float[] _smileKnee;
+    private readonly float[] _baselineKnee;
     private readonly float _strength;
 
     public ExpressionShaper(IReadOnlyList<string> channels, float strength = 1.0f)
     {
         _strength = Math.Clamp(strength, 0.5f, 2.0f);
         _gains = new float[channels.Count];
-        _smileKnee = new float[channels.Count];
+        _baselineKnee = new float[channels.Count];
         for (int index = 0; index < channels.Count; index++)
         {
             string name = channels[index];
             _gains[index] = BaseGainFor(name) * _strength;
-            _smileKnee[index] = SmileKneeFor(name);
+            _baselineKnee[index] = BaselineKneeFor(name);
         }
     }
 
     public float Shape(int channel, float rawValue)
     {
         float intensity = Math.Clamp(rawValue, 0.0f, 1.0f);
-        float knee = _smileKnee[channel];
+        float knee = _baselineKnee[channel];
         if (knee > 0.0f)
         {
             return ShapeWithBaselineKnee(intensity, knee, _gains[channel]);
@@ -72,8 +72,10 @@ internal sealed class ExpressionShaper
         return SoftKneeStart + (Headroom * MathF.Tanh((value - SoftKneeStart) / Headroom));
     }
 
-    private static float SmileKneeFor(string channel) => channel switch
+    private static float BaselineKneeFor(string channel) => channel switch
     {
+        "mouthClose" => 0.062f,
+        "mouthLowerDownLeft" or "mouthLowerDownRight" => 0.105f,
         "mouthSmileLeft" or "mouthSmileRight" => 0.155f,
         "cheekSquintLeft" or "cheekSquintRight" => 0.078f,
         _ => 0.0f,
@@ -82,9 +84,9 @@ internal sealed class ExpressionShaper
     private static float BaseGainFor(string channel) => channel switch
     {
         "jawOpen" => 2.55f,
-        "mouthClose" => 1.00f,
+        "mouthClose" => 2.65f,
         "mouthSmileLeft" or "mouthSmileRight" => 2.20f,
-        "mouthLowerDownLeft" or "mouthLowerDownRight" => 2.55f,
+        "mouthLowerDownLeft" or "mouthLowerDownRight" => 1.95f,
         "mouthUpperUpLeft" or "mouthUpperUpRight" => 3.20f,
         "mouthPucker" => 3.60f,
         "mouthFunnel" => 1.90f,

@@ -7,42 +7,29 @@ namespace SyntheticFaceTracking.FaceModule;
 
 internal sealed class FaceNetwork
 {
-    private readonly FaceModel _model;
     private readonly MelFeatures _mel = new();
-    private readonly GruLayer[] _layers;
     private readonly float[] _rawMel = new float[MelFeatures.Count];
-    private readonly float[] _ema = new float[MelFeatures.Bands];
-    private readonly float[] _previous = new float[MelFeatures.Bands];
-    private readonly float[] _convWindow;
-    private readonly float[] _encoded;
-    private readonly int _inputChannels;
-    private readonly int _convKernel;
-    private readonly float _cmnAlpha;
-    private readonly bool _useDelta;
+    private readonly MemberRunner[] _runners;
+    private readonly float[]? _scratch;
 
     public FaceNetwork(FaceModel model)
     {
-        _model = model;
-        _layers = [.. model.Layers.Select(weights => new GruLayer(weights))];
-        _inputChannels = model.InputChannels;
-        _convKernel = model.Header.ConvKernel;
-        _cmnAlpha = model.Header.CmnAlpha;
-        _useDelta = model.Header.UseDelta;
-        _convWindow = new float[_convKernel * _inputChannels];
-        _encoded = new float[model.Header.Hidden];
+        Outputs = model.Header.Outputs;
+        _runners = [.. model.Members.Select(member => new MemberRunner(member))];
+        if (_runners.Length > 1)
+        {
+            _scratch = new float[Outputs];
+        }
     }
 
-    public int Outputs => _model.Header.Outputs;
+    public int Outputs { get; }
 
     public void Reset()
     {
         _mel.Reset();
-        Array.Clear(_ema);
-        Array.Clear(_previous);
-        Array.Clear(_convWindow);
-        foreach (GruLayer layer in _layers)
+        foreach (MemberRunner runner in _runners)
         {
-            layer.Reset();
+            runner.Reset();
         }
     }
 
@@ -50,69 +37,133 @@ internal sealed class FaceNetwork
     public void Step(ReadOnlySpan<float> block, Span<float> output)
     {
         _mel.Compute(block, _rawMel);
-        PushFrames();
-        _model.Encode.Multiply(_convWindow, _model.EncodeBias, _encoded);
-        int index = 0;
-        if (Fma.IsSupported && Avx2.IsSupported)
+        if (_runners.Length == 1)
         {
-            ref float encRef = ref MemoryMarshal.GetArrayDataReference(_encoded);
-            int vecLimit = _encoded.Length - (_encoded.Length % Vector256<float>.Count);
-            for (; index < vecLimit; index += Vector256<float>.Count)
+            _runners[0].Step(_rawMel, output);
+            return;
+        }
+
+        _runners[0].Step(_rawMel, output);
+        float[] scratch = _scratch!;
+        for (int member = 1; member < _runners.Length; member++)
+        {
+            _runners[member].Step(_rawMel, scratch);
+            for (int index = 0; index < Outputs; index++)
             {
-                nuint off = (nuint)index;
-                Vector256.StoreUnsafe(VectorActivations.SiLu(Vector256.LoadUnsafe(ref encRef, off)), ref encRef, off);
+                output[index] += scratch[index];
             }
         }
 
-        for (; index < _encoded.Length; index++)
+        float invCount = 1.0f / _runners.Length;
+        for (int index = 0; index < Outputs; index++)
         {
-            float value = _encoded[index];
-            _encoded[index] = value / (1.0f + MathF.Exp(-value));
+            output[index] *= invCount;
         }
-
-        ReadOnlySpan<float> signal = _encoded;
-        foreach (GruLayer layer in _layers)
-        {
-            layer.Step(signal);
-            signal = layer.State;
-        }
-
-        _model.Decode.Multiply(signal, _model.DecodeBias, output);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void PushFrames()
+    private sealed class MemberRunner
     {
-        int keep = (_convKernel - 2) * _inputChannels;
-        if (keep > 0)
+        private readonly FaceModelMember _member;
+        private readonly GruLayer[] _layers;
+        private readonly float[] _ema = new float[MelFeatures.Bands];
+        private readonly float[] _previous = new float[MelFeatures.Bands];
+        private readonly float[] _convWindow;
+        private readonly float[] _encoded;
+        private readonly int _inputChannels;
+        private readonly int _convKernel;
+        private readonly float _cmnAlpha;
+        private readonly bool _useDelta;
+
+        public MemberRunner(FaceModelMember member)
         {
-            Array.Copy(_convWindow, 2 * _inputChannels, _convWindow, 0, keep);
+            _member = member;
+            _layers = [.. member.Layers.Select(weights => new GruLayer(weights))];
+            _inputChannels = member.InputChannels;
+            _convKernel = member.Header.ConvKernel;
+            _cmnAlpha = member.Header.CmnAlpha;
+            _useDelta = member.Header.UseDelta;
+            _convWindow = new float[_convKernel * _inputChannels];
+            _encoded = new float[member.Header.Hidden];
         }
 
-        float[] mean = _model.Mean;
-        float[] scale = _model.Scale;
-        bool useCmn = _cmnAlpha > 0.0f;
-        int cmnOffset = MelFeatures.Bands;
-        int deltaOffset = useCmn ? MelFeatures.Bands * 2 : MelFeatures.Bands;
-
-        for (int frame = 0; frame < 2; frame++)
+        public void Reset()
         {
-            int srcOffset = frame * MelFeatures.Bands;
-            int dstOffset = keep + (frame * _inputChannels);
-            for (int band = 0; band < MelFeatures.Bands; band++)
+            Array.Clear(_ema);
+            Array.Clear(_previous);
+            Array.Clear(_convWindow);
+            foreach (GruLayer layer in _layers)
             {
-                float norm = (_rawMel[srcOffset + band] - mean[band]) * scale[band];
-                _convWindow[dstOffset + band] = norm;
-                if (useCmn)
-                {
-                    _ema[band] += _cmnAlpha * (norm - _ema[band]);
-                    _convWindow[dstOffset + cmnOffset + band] = norm - _ema[band];
-                }
+                layer.Reset();
+            }
+        }
 
-                if (_useDelta)
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        public void Step(float[] rawMel, Span<float> output)
+        {
+            PushFrames(rawMel);
+            _member.Encode.Multiply(_convWindow, _member.EncodeBias, _encoded);
+            int index = 0;
+            if (Fma.IsSupported && Avx2.IsSupported)
+            {
+                ref float encRef = ref MemoryMarshal.GetArrayDataReference(_encoded);
+                int vecLimit = _encoded.Length - (_encoded.Length % Vector256<float>.Count);
+                for (; index < vecLimit; index += Vector256<float>.Count)
                 {
-                    _convWindow[dstOffset + deltaOffset + band] = norm - _previous[band];
-                    _previous[band] = norm;
+                    nuint off = (nuint)index;
+                    Vector256.StoreUnsafe(VectorActivations.SiLu(Vector256.LoadUnsafe(ref encRef, off)), ref encRef, off);
+                }
+            }
+
+            for (; index < _encoded.Length; index++)
+            {
+                float value = _encoded[index];
+                _encoded[index] = value / (1.0f + MathF.Exp(-value));
+            }
+
+            ReadOnlySpan<float> signal = _encoded;
+            foreach (GruLayer layer in _layers)
+            {
+                layer.Step(signal);
+                signal = layer.State;
+            }
+
+            _member.Decode.Multiply(signal, _member.DecodeBias, output);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private void PushFrames(float[] rawMel)
+        {
+            int keep = (_convKernel - 2) * _inputChannels;
+            if (keep > 0)
+            {
+                Array.Copy(_convWindow, 2 * _inputChannels, _convWindow, 0, keep);
+            }
+
+            float[] mean = _member.Mean;
+            float[] scale = _member.Scale;
+            bool useCmn = _cmnAlpha > 0.0f;
+            int cmnOffset = MelFeatures.Bands;
+            int deltaOffset = useCmn ? MelFeatures.Bands * 2 : MelFeatures.Bands;
+
+            for (int frame = 0; frame < 2; frame++)
+            {
+                int srcOffset = frame * MelFeatures.Bands;
+                int dstOffset = keep + (frame * _inputChannels);
+                for (int band = 0; band < MelFeatures.Bands; band++)
+                {
+                    float norm = (rawMel[srcOffset + band] - mean[band]) * scale[band];
+                    _convWindow[dstOffset + band] = norm;
+                    if (useCmn)
+                    {
+                        _ema[band] += _cmnAlpha * (norm - _ema[band]);
+                        _convWindow[dstOffset + cmnOffset + band] = norm - _ema[band];
+                    }
+
+                    if (_useDelta)
+                    {
+                        _convWindow[dstOffset + deltaOffset + band] = norm - _previous[band];
+                        _previous[band] = norm;
+                    }
                 }
             }
         }

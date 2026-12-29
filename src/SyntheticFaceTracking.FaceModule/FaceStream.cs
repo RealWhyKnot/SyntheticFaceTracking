@@ -4,9 +4,10 @@ namespace SyntheticFaceTracking.FaceModule;
 
 internal sealed class FaceStream : IAudioSink
 {
-    private static readonly TimeSpan FollowTime = TimeSpan.FromMilliseconds(15);
+    private static readonly TimeSpan FollowTime = TimeSpan.FromMilliseconds(8);
     private static readonly TimeSpan ReleaseTime = TimeSpan.FromMilliseconds(120);
     private static readonly TimeSpan SilentAfter = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan MaxTimestampAge = TimeSpan.FromSeconds(5);
 
     private const float Settled = 0.0005f;
     private const int WarmupBlocks = 30;
@@ -59,7 +60,9 @@ internal sealed class FaceStream : IAudioSink
     {
         lock (_gate)
         {
-            _heardAt = _time.GetTimestamp();
+            long now = _time.GetTimestamp();
+            TimeSpan age = _time.GetElapsedTime(lastSampleTimestamp, now);
+            _heardAt = age >= TimeSpan.Zero && age <= MaxTimestampAge ? lastSampleTimestamp : now;
             while (!samples.IsEmpty)
             {
                 int take = Math.Min(samples.Length, _block.Length - _filled);
