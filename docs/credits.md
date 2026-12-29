@@ -4,7 +4,7 @@ Synthetic Face Tracking © 2026 WhyKnot. Both the code and the bundled speech mo
 
 ## NAudio
 
-The module includes NAudio.Core and NAudio.Wasapi 2.2.1. The separate recorder also uses NAudio. Copyright 2020 Mark Heath, package copyright 2023 Mark Heath. [MIT license](../licenses/NAudio.txt) · [NAudio 2.2.1](https://github.com/naudio/NAudio/tree/v2.2.1)
+The module includes NAudio.Core and NAudio.Wasapi 3.4.0. The separate recorder also uses NAudio 3.4.0. Copyright 2020 Mark Heath, package copyright 2023 Mark Heath. [MIT license](../licenses/NAudio.txt) · [NAudio](https://github.com/naudio/NAudio)
 
 ## BEAT
 
