@@ -13,7 +13,7 @@ internal sealed class ExpressionShaper
 
     public ExpressionShaper(IReadOnlyList<string> channels, float strength = 1.0f)
     {
-        _strength = Math.Clamp(strength, 0.5f, 2.0f);
+        _strength = float.IsNaN(strength) ? 1.0f : Math.Clamp(strength, 0.5f, 2.0f);
         _gains = new float[channels.Count];
         _baselineKnee = new float[channels.Count];
         for (int index = 0; index < channels.Count; index++)
@@ -26,6 +26,11 @@ internal sealed class ExpressionShaper
 
     public float Shape(int channel, float rawValue)
     {
+        if (float.IsNaN(rawValue))
+        {
+            return 0.0f;
+        }
+
         float intensity = Math.Clamp(rawValue, 0.0f, 1.0f);
         float knee = _baselineKnee[channel];
         if (knee > 0.0f)
