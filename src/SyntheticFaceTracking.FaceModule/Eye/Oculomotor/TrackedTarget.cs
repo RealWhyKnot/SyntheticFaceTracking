@@ -22,5 +22,5 @@ internal struct TrackedTarget
     public float DwellSec;
     public float StaticHoldSec;
     public float InhibitionOfReturn;
-    public int MissedFrames;
+    public float MissedSec;
 }

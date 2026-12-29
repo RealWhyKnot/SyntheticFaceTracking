@@ -13,7 +13,7 @@ internal sealed class FaceAnchorDetector
     private const float MinDarkEyeContrast = 11.0f;
     private const float MinBrightEyeContrast = 15.0f;
 
-    private static readonly int[] HalfSeparations = [3, 5, 8, 11];
+    private static readonly int[] HalfSeparations = [3, 5, 6, 8, 11];
 
     private readonly int[] _integral = new int[Stride * (Height + 1)];
 
@@ -70,7 +70,7 @@ internal sealed class FaceAnchorDetector
         int step = halfSep >= 8 ? 3 : 2;
         int vertOffset = eyeHalfH + Math.Max(1, halfSep / 2);
 
-        int minX = (halfSep * 2) + eyeHalfW + 1;
+        int minX = halfSep + eyeHalfW + 1;
         int maxX = Width - minX - 1;
         int minY = Math.Max(3, vertOffset + eyeHalfH + 1);
         int maxY = Math.Min(Height - 4, Height - vertOffset - eyeHalfH - 1);
@@ -91,10 +91,101 @@ internal sealed class FaceAnchorDetector
                 FaceAnchor candidate = EvaluateCandidate(ref satRef, cx, cy, halfSep, eyeHalfW, eyeHalfH, vertOffset, invEyeArea, invBrowArea);
                 if (candidate.Confidence > 0.0f)
                 {
-                    InsertNonMaxSuppressed(output, ref count, maxOut, candidate);
+                    FaceAnchor refined = RefinePeak(
+                        ref satRef,
+                        cx,
+                        cy,
+                        minX,
+                        maxX,
+                        minY,
+                        maxY,
+                        halfSep,
+                        eyeHalfW,
+                        eyeHalfH,
+                        vertOffset,
+                        invEyeArea,
+                        invBrowArea,
+                        candidate);
+                    InsertNonMaxSuppressed(output, ref count, maxOut, refined);
                 }
             }
         }
+    }
+
+    private static FaceAnchor RefinePeak(
+        ref int satRef,
+        int startX,
+        int startY,
+        int minX,
+        int maxX,
+        int minY,
+        int maxY,
+        int eyeOffset,
+        int ew,
+        int eh,
+        int vertOffset,
+        float invEyeArea,
+        float invBrowArea,
+        FaceAnchor initial)
+    {
+        int bestX = startX;
+        int bestY = startY;
+        FaceAnchor best = initial;
+
+        int x0 = Math.Max(minX, startX - 1);
+        int x1 = Math.Min(maxX, startX + 1);
+        int y0 = Math.Max(minY, startY - 1);
+        int y1 = Math.Min(maxY, startY + 1);
+        for (int pixelY = y0; pixelY <= y1; pixelY++)
+        {
+            for (int pixelX = x0; pixelX <= x1; pixelX++)
+            {
+                if (pixelX == startX && pixelY == startY)
+                {
+                    continue;
+                }
+
+                FaceAnchor neighbor = EvaluateCandidate(ref satRef, pixelX, pixelY, eyeOffset, ew, eh, vertOffset, invEyeArea, invBrowArea);
+                if (neighbor.Confidence > best.Confidence)
+                {
+                    best = neighbor;
+                    bestX = pixelX;
+                    bestY = pixelY;
+                }
+            }
+        }
+
+        float subX = bestX > minX && bestX < maxX
+            ? SubpixelOffset(
+                EvaluateCandidate(ref satRef, bestX - 1, bestY, eyeOffset, ew, eh, vertOffset, invEyeArea, invBrowArea).Confidence,
+                best.Confidence,
+                EvaluateCandidate(ref satRef, bestX + 1, bestY, eyeOffset, ew, eh, vertOffset, invEyeArea, invBrowArea).Confidence)
+            : 0.0f;
+        float subY = bestY > minY && bestY < maxY
+            ? SubpixelOffset(
+                EvaluateCandidate(ref satRef, bestX, bestY - 1, eyeOffset, ew, eh, vertOffset, invEyeArea, invBrowArea).Confidence,
+                best.Confidence,
+                EvaluateCandidate(ref satRef, bestX, bestY + 1, eyeOffset, ew, eh, vertOffset, invEyeArea, invBrowArea).Confidence)
+            : 0.0f;
+
+        float normX = ((bestX + subX + 0.5f) / Width * 2.0f) - 1.0f;
+        float normY = 1.0f - ((bestY + subY + 0.5f) / Height * 2.0f);
+        return best with
+        {
+            CenterX = Math.Clamp(normX, -1.0f, 1.0f),
+            CenterY = Math.Clamp(normY, -1.0f, 1.0f),
+        };
+    }
+
+    private static float SubpixelOffset(float before, float center, float after)
+    {
+        if (before <= 0.0f || after <= 0.0f)
+        {
+            return 0.0f;
+        }
+
+        float denom = (2.0f * center) - before - after;
+        return denom > 1e-4f ? Math.Clamp(0.5f * (after - before) / denom, -0.5f, 0.5f) : 0.0f;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -220,27 +311,32 @@ internal sealed class FaceAnchorDetector
         bool isBright)
     {
         int x3L = cx - (3 * eyeOffset);
-        if (x3L - ew >= 0)
+        int x3R = cx + (3 * eyeOffset);
+        bool hasLeft = x3L - ew >= 0;
+        bool hasRight = x3R + ew < Width;
+        bool leftPeriodic = false;
+        if (hasLeft)
         {
             float mid2L = BoxSum(ref satRef, cx - (2 * eyeOffset) - ew, cy - eh, cx - (2 * eyeOffset) + ew, cy + eh) * invEyeArea;
             float farL = BoxSum(ref satRef, x3L - ew, cy - eh, x3L + ew, cy + eh) * invEyeArea;
             float farCL = isBright ? farL - mid2L : mid2L - farL;
-            if (MathF.Abs(mid2L - bridge) <= pairContrast * 0.45f && farCL > pairContrast * 0.50f)
-            {
-                return true;
-            }
+            leftPeriodic = MathF.Abs(mid2L - bridge) <= pairContrast * 0.45f && farCL > pairContrast * 0.50f;
         }
 
-        int x3R = cx + (3 * eyeOffset);
-        if (x3R + ew < Width)
+        bool rightPeriodic = false;
+        if (hasRight)
         {
             float mid2R = BoxSum(ref satRef, cx + (2 * eyeOffset) - ew, cy - eh, cx + (2 * eyeOffset) + ew, cy + eh) * invEyeArea;
             float farR = BoxSum(ref satRef, x3R - ew, cy - eh, x3R + ew, cy + eh) * invEyeArea;
             float farCR = isBright ? farR - mid2R : mid2R - farR;
-            if (MathF.Abs(mid2R - bridge) <= pairContrast * 0.45f && farCR > pairContrast * 0.50f)
-            {
-                return true;
-            }
+            rightPeriodic = MathF.Abs(mid2R - bridge) <= pairContrast * 0.45f && farCR > pairContrast * 0.50f;
+        }
+
+        if ((hasLeft && hasRight && leftPeriodic && rightPeriodic)
+            || (!hasRight && leftPeriodic)
+            || (!hasLeft && rightPeriodic))
+        {
+            return true;
         }
 
         int vertStep = eh + Math.Max(1, eyeOffset / 2);

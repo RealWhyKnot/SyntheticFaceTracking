@@ -6,7 +6,7 @@ internal sealed unsafe class GdiOccludedCapture : IDisposable
 {
     private const int MaxWindowDimension = 16384;
     private const long GdiError = -1;
-    private static readonly TimeSpan CaptureInterval = TimeSpan.FromMilliseconds(166);
+    private static readonly TimeSpan CaptureInterval = TimeSpan.FromMilliseconds(83);
 
     private readonly TimeProvider _time;
 

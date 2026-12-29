@@ -48,13 +48,18 @@ internal sealed class AttentionTracker
     {
         _tracks.Clear();
         _lockedSlot = -1;
+        _preferredDwellSec = 2.6f;
         _quietSec = 0.0f;
         _noWindowSec = 0.0f;
+        _idleTimerSec = NextRange(3.0f, 5.4f);
+        _lastLuminance = 0.45f;
         _stabilizationX = 0.0f;
         _stabilizationY = 0.0f;
         _turnLeadX = 0.0f;
         _turnLeadY = 0.0f;
         _arousal = 0.0f;
+        _lastCursorX = 0.0f;
+        _lastCursorY = 0.0f;
         _cursorActiveTimerSec = 0.0f;
         _hasLastCursor = false;
         _idleTargetX = 0.0f;
@@ -197,8 +202,9 @@ internal sealed class AttentionTracker
             return;
         }
 
-        float normDx = ego.ShiftX / (FrameGeometry.Width * 0.5f);
-        float normDy = ego.ShiftY / (FrameGeometry.Height * 0.5f);
+        float dtScale = Math.Clamp(0.05f / dt, 0.25f, 2.5f);
+        float normDx = ego.ShiftX / (FrameGeometry.Width * 0.5f) * dtScale;
+        float normDy = ego.ShiftY / (FrameGeometry.Height * 0.5f) * dtScale;
         float speed = MathF.Sqrt((normDx * normDx) + (normDy * normDy));
 
         if (speed > 0.055f)

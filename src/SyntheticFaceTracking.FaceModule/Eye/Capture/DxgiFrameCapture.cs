@@ -16,13 +16,11 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
     private SafeComHandle? _context;
     private SafeComHandle? _duplication;
     private SafeComHandle? _gpuSmall;
-    private SafeComHandle? _staging0;
-    private SafeComHandle? _staging1;
+    private SafeComHandle? _staging;
     private long _currentMonitorId;
     private ScreenRect _monitorRect;
     private ScreenRect _lastClientRect;
-    private int _writeSlot;
-    private bool _hasBufferedFrame;
+    private bool _hasCapturedFrame;
     private long _dxgiRetryAt;
 
     public DxgiFrameCapture(TimeProvider time, string? targetWindowFilter = null)
@@ -105,7 +103,7 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
         if (target.ClientRect != _lastClientRect)
         {
             _lastClientRect = target.ClientRect;
-            _hasBufferedFrame = false;
+            _hasCapturedFrame = false;
         }
 
         nint duplPtr = _duplication.Pointer;
@@ -171,7 +169,7 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
         bool frameAcquired = true;
         try
         {
-            if (frameInfo.AccumulatedFrames == 0 && _hasBufferedFrame)
+            if (frameInfo.AccumulatedFrames == 0 && _hasCapturedFrame)
             {
                 return CaptureStatus.Unchanged;
             }
@@ -185,30 +183,26 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
             using var desktopTex = new SafeComHandle(desktopTexPtr);
             if (_context is null
                 || _gpuSmall is null
-                || _staging0 is null
-                || _staging1 is null
+                || _staging is null
                 || !_videoProcessor.Downscale(desktopTex.Pointer, _gpuSmall.Pointer, srcRect))
             {
                 return CaptureStatus.Faulted;
             }
 
-            nint writeTex = _writeSlot == 0 ? _staging0.Pointer : _staging1.Pointer;
-            nint readTex = _hasBufferedFrame ? (_writeSlot == 0 ? _staging1.Pointer : _staging0.Pointer) : writeTex;
-
+            nint stagingTex = _staging.Pointer;
             nint ctxPtr = _context.Pointer;
             var copyRes = (delegate* unmanaged[Stdcall]<nint, nint, nint, void>)(*(nint**)ctxPtr)[47];
-            copyRes(ctxPtr, writeTex, _gpuSmall.Pointer);
+            copyRes(ctxPtr, stagingTex, _gpuSmall.Pointer);
 
             ReleaseDuplicationFrame();
             frameAcquired = false;
 
-            if (!ReadStagingToLuma(readTex, lumaBuffer))
+            if (!ReadStagingToLuma(stagingTex, lumaBuffer))
             {
                 return CaptureStatus.Faulted;
             }
 
-            _writeSlot ^= 1;
-            _hasBufferedFrame = true;
+            _hasCapturedFrame = true;
             return CaptureStatus.Captured;
         }
         finally
@@ -378,8 +372,7 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
 
         _currentMonitorId = desc.Monitor;
         _monitorRect = desc.DesktopCoordinates;
-        _writeSlot = 0;
-        _hasBufferedFrame = false;
+        _hasCapturedFrame = false;
         return true;
     }
 
@@ -413,20 +406,13 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
         stagingDesc.Usage = Win32CaptureNative.D3d11UsageStaging;
         stagingDesc.BindFlags = 0;
         stagingDesc.CpuAccessFlags = Win32CaptureNative.D3d11CpuAccessRead;
-        if (createTex(devPtr, in stagingDesc, 0, out nint s0Ptr) != 0 || s0Ptr == 0)
+        if (createTex(devPtr, in stagingDesc, 0, out nint stagingPtr) != 0 || stagingPtr == 0)
         {
-            ReleaseRawCom(s0Ptr);
+            ReleaseRawCom(stagingPtr);
             return false;
         }
 
-        _staging0 = new SafeComHandle(s0Ptr);
-        if (createTex(devPtr, in stagingDesc, 0, out nint s1Ptr) != 0 || s1Ptr == 0)
-        {
-            ReleaseRawCom(s1Ptr);
-            return false;
-        }
-
-        _staging1 = new SafeComHandle(s1Ptr);
+        _staging = new SafeComHandle(stagingPtr);
         return true;
     }
 
@@ -441,8 +427,7 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
     private void ReleaseDxgi()
     {
         _videoProcessor.Release();
-        DisposeCom(ref _staging1);
-        DisposeCom(ref _staging0);
+        DisposeCom(ref _staging);
         DisposeCom(ref _gpuSmall);
         DisposeCom(ref _duplication);
         DisposeCom(ref _context);
@@ -450,7 +435,6 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
         _currentMonitorId = 0;
         _monitorRect = default;
         _lastClientRect = default;
-        _writeSlot = 0;
-        _hasBufferedFrame = false;
+        _hasCapturedFrame = false;
     }
 }

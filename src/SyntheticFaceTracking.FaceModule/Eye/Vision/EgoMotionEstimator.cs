@@ -1,7 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace SyntheticFaceTracking.FaceModule.Eye.Vision;
 
@@ -17,7 +15,7 @@ internal static class EgoMotionEstimator
 
     public static EgoMotionEstimate Estimate(ImagePyramid previous, ImagePyramid current)
     {
-        float texture = MeasureCentralTexture(current.Level0);
+        float texture = RoiSadKernel.MeasureCentralTexture(current.Level0);
         if (texture < MinTextureGradient)
         {
             return new EgoMotionEstimate(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, IsSceneCut: false, MeanResidual: 0.0f);
@@ -34,6 +32,7 @@ internal static class EgoMotionEstimator
         if (meanResidual >= SceneCutResidualFloor
             && bestSad > (long)(zeroSad * 0.68f)
             && !PerimeterIsStatic(previous.Level0, current.Level0)
+            && !IsUniformBrightnessShift(previous.Level0, current.Level0)
             && MeasureChangedBlockFraction(previous.Level0, current.Level0, (int)MathF.Round(fineX), (int)MathF.Round(fineY)) >= SceneCutBlockRatio)
         {
             return new EgoMotionEstimate(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, IsSceneCut: true, MeanResidual: meanResidual);
@@ -74,7 +73,7 @@ internal static class EgoMotionEstimator
         {
             for (int dx = -5; dx <= 5; dx++)
             {
-                long sad = ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
+                long sad = RoiSadKernel.ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
                 long bias = (Math.Abs(dx) + Math.Abs(dy)) * 2L;
                 if (sad + bias < bestSad)
                 {
@@ -109,7 +108,7 @@ internal static class EgoMotionEstimator
         {
             for (int dx = minDx; dx <= maxDx; dx++)
             {
-                long sad = ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
+                long sad = RoiSadKernel.ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
                 long bias = (Math.Abs(dx) + Math.Abs(dy)) * 4L;
                 if (sad + bias < bestSad)
                 {
@@ -151,7 +150,7 @@ internal static class EgoMotionEstimator
         {
             for (int dx = minDx; dx <= maxDx; dx++)
             {
-                long sad = ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
+                long sad = RoiSadKernel.ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, dx, dy);
                 grid[((dy - minDy) * spanX) + (dx - minDx)] = sad;
                 if (dx == 0 && dy == 0)
                 {
@@ -169,7 +168,7 @@ internal static class EgoMotionEstimator
 
         if (zeroSad < 0)
         {
-            zeroSad = ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, 0, 0);
+            zeroSad = RoiSadKernel.ComputeRoiSad(prev, curr, Width, X0, Y0, RoiW, RoiH, 0, 0);
         }
 
         float subX = bestDx is -20 or 20
@@ -206,7 +205,7 @@ internal static class EgoMotionEstimator
         int roiH) =>
         dx >= minDx && dx <= maxDx && dy >= minDy && dy <= maxDy
             ? grid[((dy - minDy) * spanX) + (dx - minDx)]
-            : ComputeRoiSad(prev, curr, width, x0, y0, roiW, roiH, dx, dy);
+            : RoiSadKernel.ComputeRoiSad(prev, curr, width, x0, y0, roiW, roiH, dx, dy);
 
     private static float EstimateRadialZoom(ReadOnlySpan<byte> prev, ReadOnlySpan<byte> curr, float shiftX, float shiftY)
     {
@@ -309,6 +308,44 @@ internal static class EgoMotionEstimator
         return total;
     }
 
+    private static bool IsUniformBrightnessShift(ReadOnlySpan<byte> prev, ReadOnlySpan<byte> curr)
+    {
+        const int X0 = 16;
+        const int Y0 = 8;
+        const int RegionWidth = 96;
+        const int RegionHeight = 56;
+        const int Samples = RegionWidth * RegionHeight / 4;
+
+        long deltaSum = 0;
+        for (int pixelY = Y0; pixelY < Y0 + RegionHeight; pixelY += 2)
+        {
+            int row = pixelY * FrameGeometry.Width;
+            for (int pixelX = X0; pixelX < X0 + RegionWidth; pixelX += 2)
+            {
+                deltaSum += curr[row + pixelX] - prev[row + pixelX];
+            }
+        }
+
+        int meanDelta = (int)Math.Round((double)deltaSum / Samples);
+        if (Math.Abs(meanDelta) < 8)
+        {
+            return false;
+        }
+
+        long centeredResidual = 0;
+        for (int pixelY = Y0; pixelY < Y0 + RegionHeight; pixelY += 2)
+        {
+            int row = pixelY * FrameGeometry.Width;
+            for (int pixelX = X0; pixelX < X0 + RegionWidth; pixelX += 2)
+            {
+                int diff = curr[row + pixelX] - prev[row + pixelX] - meanDelta;
+                centeredResidual += Math.Abs(diff);
+            }
+        }
+
+        return (float)centeredResidual / Samples < SceneCutResidualFloor * 0.5f;
+    }
+
     private static bool PerimeterIsStatic(ReadOnlySpan<byte> prev, ReadOnlySpan<byte> curr)
     {
         int calmZones = 0;
@@ -336,7 +373,7 @@ internal static class EgoMotionEstimator
     }
 
     private static float ZoneMeanDiff(ReadOnlySpan<byte> prev, ReadOnlySpan<byte> curr, int x0, int y0, int roiW, int roiH) =>
-        (float)ComputeRoiSad(prev, curr, FrameGeometry.Width, x0, y0, roiW, roiH, 0, 0) / (roiW * roiH);
+        (float)RoiSadKernel.ComputeRoiSad(prev, curr, FrameGeometry.Width, x0, y0, roiW, roiH, 0, 0) / (roiW * roiH);
 
     private static bool PerimeterSupportsStaticCamera(ReadOnlySpan<byte> prev, ReadOnlySpan<byte> curr, int dx, int dy)
     {
@@ -373,8 +410,8 @@ internal static class EgoMotionEstimator
             return;
         }
 
-        long zeroSad = ComputeRoiSad(prev, curr, FrameGeometry.Width, sx0, sy0, overlapWidth, overlapHeight, 0, 0);
-        long shiftSad = ComputeRoiSad(prev, curr, FrameGeometry.Width, sx0, sy0, overlapWidth, overlapHeight, dx, dy);
+        long zeroSad = RoiSadKernel.ComputeRoiSad(prev, curr, FrameGeometry.Width, sx0, sy0, overlapWidth, overlapHeight, 0, 0);
+        long shiftSad = RoiSadKernel.ComputeRoiSad(prev, curr, FrameGeometry.Width, sx0, sy0, overlapWidth, overlapHeight, dx, dy);
         int pixels = overlapWidth * overlapHeight;
         if (shiftSad < pixels * 4L && zeroSad < pixels * 4L)
         {
@@ -411,7 +448,7 @@ internal static class EgoMotionEstimator
                     continue;
                 }
 
-                long sad = ComputeRoiSad(prev, curr, FrameGeometry.Width, pixelX, pixelY, FrameGeometry.CellSize, FrameGeometry.CellSize, dx, dy);
+                long sad = RoiSadKernel.ComputeRoiSad(prev, curr, FrameGeometry.Width, pixelX, pixelY, FrameGeometry.CellSize, FrameGeometry.CellSize, dx, dy);
                 total++;
                 if (sad >= (long)(SceneCutBlockResidual * FrameGeometry.CellSize * FrameGeometry.CellSize))
                 {
@@ -421,172 +458,6 @@ internal static class EgoMotionEstimator
         }
 
         return total > 0 ? (float)changed / total : 0.0f;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static float MeasureCentralTexture(ReadOnlySpan<byte> frame)
-    {
-        ref byte data = ref MemoryMarshal.GetReference(frame);
-        if (Avx2.IsSupported)
-        {
-            Vector256<ulong> acc = Vector256<ulong>.Zero;
-            for (int pixelY = 12; pixelY < FrameGeometry.Height - 12; pixelY += 2)
-            {
-                int row = pixelY * FrameGeometry.Width;
-                for (int pixelX = 16; pixelX < 112; pixelX += 32)
-                {
-                    var center = Vector256.LoadUnsafe(ref data, (nuint)(row + pixelX));
-                    var right = Vector256.LoadUnsafe(ref data, (nuint)(row + pixelX + 1));
-                    var down = Vector256.LoadUnsafe(ref data, (nuint)(row + FrameGeometry.Width + pixelX));
-                    acc = Avx2.Add(acc, Avx2.SumAbsoluteDifferences(center, right).AsUInt64());
-                    acc = Avx2.Add(acc, Avx2.SumAbsoluteDifferences(center, down).AsUInt64());
-                }
-            }
-
-            long total = (long)(acc.GetElement(0) + acc.GetElement(1) + acc.GetElement(2) + acc.GetElement(3));
-            return (float)total / (24 * 96 * 2);
-        }
-
-        long sum = 0;
-        int count = 0;
-        for (int pixelY = 12; pixelY < FrameGeometry.Height - 12; pixelY += 2)
-        {
-            int row = pixelY * FrameGeometry.Width;
-            for (int pixelX = 20; pixelX < FrameGeometry.Width - 20; pixelX += 2)
-            {
-                int center = Unsafe.Add(ref data, row + pixelX);
-                sum += Math.Abs(center - Unsafe.Add(ref data, row + pixelX + 1))
-                    + Math.Abs(center - Unsafe.Add(ref data, row + FrameGeometry.Width + pixelX));
-                count += 2;
-            }
-        }
-
-        return count > 0 ? (float)sum / count : 0.0f;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static long ComputeRoiSad(
-        ReadOnlySpan<byte> prev,
-        ReadOnlySpan<byte> curr,
-        int stride,
-        int x0,
-        int y0,
-        int roiW,
-        int roiH,
-        int dx,
-        int dy)
-    {
-        ref byte prevBase = ref MemoryMarshal.GetReference(prev);
-        ref byte currBase = ref MemoryMarshal.GetReference(curr);
-
-        if (Avx2.IsSupported && roiW >= 32)
-        {
-            return ComputeRoiSadAvx2(ref prevBase, ref currBase, stride, x0, y0, roiW, roiH, dx, dy);
-        }
-
-        if (Sse2.IsSupported && roiW >= 16)
-        {
-            return ComputeRoiSadSse2(ref prevBase, ref currBase, stride, x0, y0, roiW, roiH, dx, dy);
-        }
-
-        long total = 0;
-        for (int pixelY = 0; pixelY < roiH; pixelY++)
-        {
-            int currOffset = ((y0 + pixelY) * stride) + x0;
-            int prevOffset = ((y0 + pixelY - dy) * stride) + (x0 - dx);
-            for (int pixelX = 0; pixelX < roiW; pixelX++)
-            {
-                total += Math.Abs(Unsafe.Add(ref currBase, currOffset + pixelX) - Unsafe.Add(ref prevBase, prevOffset + pixelX));
-            }
-        }
-
-        return total;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static long ComputeRoiSadAvx2(
-        ref byte prevBase,
-        ref byte currBase,
-        int stride,
-        int x0,
-        int y0,
-        int roiW,
-        int roiH,
-        int dx,
-        int dy)
-    {
-        Vector256<ulong> acc = Vector256<ulong>.Zero;
-        Vector128<ulong> acc16 = Vector128<ulong>.Zero;
-        int vec32Limit = roiW - (roiW % 32);
-        int vec16Limit = roiW - (roiW % 16);
-        long tail = 0;
-
-        for (int pixelY = 0; pixelY < roiH; pixelY++)
-        {
-            int currOffset = ((y0 + pixelY) * stride) + x0;
-            int prevOffset = ((y0 + pixelY - dy) * stride) + (x0 - dx);
-            int pixelX = 0;
-            for (; pixelX < vec32Limit; pixelX += 32)
-            {
-                var currentPixels = Vector256.LoadUnsafe(ref currBase, (nuint)(currOffset + pixelX));
-                var previousPixels = Vector256.LoadUnsafe(ref prevBase, (nuint)(prevOffset + pixelX));
-                acc = Avx2.Add(acc, Avx2.SumAbsoluteDifferences(currentPixels, previousPixels).AsUInt64());
-            }
-
-            if (pixelX < vec16Limit)
-            {
-                var c16 = Vector128.LoadUnsafe(ref currBase, (nuint)(currOffset + pixelX));
-                var p16 = Vector128.LoadUnsafe(ref prevBase, (nuint)(prevOffset + pixelX));
-                acc16 = Sse2.Add(acc16, Sse2.SumAbsoluteDifferences(c16, p16).AsUInt64());
-                pixelX += 16;
-            }
-
-            for (; pixelX < roiW; pixelX++)
-            {
-                tail += Math.Abs(Unsafe.Add(ref currBase, currOffset + pixelX) - Unsafe.Add(ref prevBase, prevOffset + pixelX));
-            }
-        }
-
-        return tail
-            + (long)(acc.GetElement(0) + acc.GetElement(1) + acc.GetElement(2) + acc.GetElement(3)
-                + acc16.GetElement(0) + acc16.GetElement(1));
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static long ComputeRoiSadSse2(
-        ref byte prevBase,
-        ref byte currBase,
-        int stride,
-        int x0,
-        int y0,
-        int roiW,
-        int roiH,
-        int dx,
-        int dy)
-    {
-        Vector128<ulong> acc = Vector128<ulong>.Zero;
-        int vecLimit = roiW - (roiW % 16);
-        long tail = 0;
-
-        for (int pixelY = 0; pixelY < roiH; pixelY++)
-        {
-            int currOffset = ((y0 + pixelY) * stride) + x0;
-            int prevOffset = ((y0 + pixelY - dy) * stride) + (x0 - dx);
-            int pixelX = 0;
-            for (; pixelX < vecLimit; pixelX += 16)
-            {
-                var currentPixels = Vector128.LoadUnsafe(ref currBase, (nuint)(currOffset + pixelX));
-                var previousPixels = Vector128.LoadUnsafe(ref prevBase, (nuint)(prevOffset + pixelX));
-                acc = Sse2.Add(acc, Sse2.SumAbsoluteDifferences(currentPixels, previousPixels).AsUInt64());
-            }
-
-            for (; pixelX < roiW; pixelX++)
-            {
-                tail += Math.Abs(Unsafe.Add(ref currBase, currOffset + pixelX) - Unsafe.Add(ref prevBase, prevOffset + pixelX));
-            }
-        }
-
-        return tail + (long)(acc.GetElement(0) + acc.GetElement(1));
     }
 
     private static float ParabolicSubpixel(long minus, long center, long plus)

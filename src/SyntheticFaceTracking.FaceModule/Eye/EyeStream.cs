@@ -7,7 +7,7 @@ namespace SyntheticFaceTracking.FaceModule.Eye;
 
 internal sealed class EyeStream : IDisposable
 {
-    private const int ActiveCaptureIntervalMs = 50;
+    private const int ActiveCaptureIntervalMs = 33;
     private const int NoWindowIntervalMs = 1000;
     private const int FaultIntervalMs = 250;
     private const int StopJoinTimeoutMs = 1500;
@@ -115,7 +115,14 @@ internal sealed class EyeStream : IDisposable
         _stereo.Reset();
         _saliency.Reset();
         _attention.Reset();
-        _lastCaptureAt = _time.GetTimestamp();
+        long now = _time.GetTimestamp();
+        if (_oculomotor.IsSettled)
+        {
+            _oculomotor.Reset();
+            _lastSampleAt = now;
+        }
+
+        _lastCaptureAt = now;
 
         var thread = new Thread(CaptureLoop)
         {
@@ -261,6 +268,7 @@ internal sealed class EyeStream : IDisposable
 
     private void RunScreenCapture(IScreenFrameSource screen, CancellationToken cancellationToken)
     {
+        long nextTick = _time.GetTimestamp();
         while (!cancellationToken.IsCancellationRequested)
         {
             CaptureStatus status;
@@ -274,7 +282,7 @@ internal sealed class EyeStream : IDisposable
                 status = CaptureStatus.Faulted;
             }
 
-            int delayMs = status switch
+            int intervalMs = status switch
             {
                 CaptureStatus.NoWindow => NoWindowIntervalMs,
                 CaptureStatus.Faulted => FaultIntervalMs,
@@ -282,7 +290,30 @@ internal sealed class EyeStream : IDisposable
                 _ => ActiveCaptureIntervalMs,
             };
 
-            if (cancellationToken.WaitHandle.WaitOne(delayMs))
+            long now = _time.GetTimestamp();
+            int waitMs;
+            if (status is CaptureStatus.Captured or CaptureStatus.Unchanged)
+            {
+                long intervalTicks = (long)(intervalMs * (_time.TimestampFrequency / 1000.0));
+                nextTick += intervalTicks;
+                double remainingMs = _time.GetElapsedTime(now, nextTick).TotalMilliseconds;
+                if (remainingMs <= 0.0 || remainingMs > intervalMs * 2.0)
+                {
+                    nextTick = now;
+                    waitMs = 1;
+                }
+                else
+                {
+                    waitMs = Math.Clamp((int)Math.Ceiling(remainingMs), 1, intervalMs);
+                }
+            }
+            else
+            {
+                nextTick = now;
+                waitMs = intervalMs;
+            }
+
+            if (cancellationToken.WaitHandle.WaitOne(waitMs))
             {
                 return;
             }

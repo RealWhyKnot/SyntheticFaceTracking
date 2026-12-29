@@ -84,21 +84,48 @@ internal sealed class OculomotorController
     {
         CurrentGazeX = 0.0f;
         CurrentGazeY = 0.0f;
+        ResetSaccadeAndBlink();
+        ResetSocialAndAux();
+        IsSettled = true;
+    }
+
+    private void ResetSaccadeAndBlink()
+    {
+        _saccadeStartX = 0.0f;
+        _saccadeStartY = 0.0f;
+        _saccadeEndX = 0.0f;
+        _saccadeEndY = 0.0f;
+        _saccadeElapsed = 0.0f;
+        _saccadeDuration = 0.0f;
+        _saccadeOvershoot = 0.0f;
         _inSaccade = false;
         _saccadeCooldownSec = 0.0f;
+        _blinkTimerSec = NextRange(2.8f, 5.4f);
+        _blinkElapsed = 0.0f;
+        _blinkDepth = 1.0f;
+        _sinceLastBlinkSec = 3.0f;
         _inBlink = false;
         _pendingDoubleBlink = false;
         _wasSpeaking = false;
+    }
+
+    private void ResetSocialAndAux()
+    {
         _microX = 0.0f;
         _microY = 0.0f;
+        _microTimerSec = NextRange(0.9f, 2.2f);
+        _driftPhase = 0.0f;
         _triangleX = 0.0f;
         _triangleY = 0.0f;
+        _triangleTimerSec = 0.65f;
         _triangleSpot = -1;
         _speakingStreakSec = 0.0f;
+        _nextAversionAtSec = NextRange(1.6f, 3.2f);
         _aversionActive = false;
         _aversionRemainSec = 0.0f;
         _aversionTargetX = 0.0f;
         _aversionTargetY = 0.0f;
+        _lastAversionSide = 1.0f;
         _pupilMm = 4.5f;
         _convergence = 0.0f;
         _speechFast = 0.0f;
@@ -108,7 +135,6 @@ internal sealed class OculomotorController
         _wide = 0.0f;
         _browUp = 0.0f;
         _browDown = 0.0f;
-        IsSettled = true;
     }
 
     public EyePose Step(AttentionCommand command, VoiceContext voice, float deltaSeconds)

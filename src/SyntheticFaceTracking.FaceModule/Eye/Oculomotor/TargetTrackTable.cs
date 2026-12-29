@@ -10,8 +10,10 @@ internal sealed class TargetTrackTable
     private const float FaceMatchRadius = 0.28f;
     private const float MotionConfirmAgeSec = 0.24f;
     private const float FaceConfirmAgeSec = 0.20f;
-    private const int MotionMaxMissedFrames = 4;
-    private const int FaceMaxMissedFrames = 8;
+    private const float MotionMaxMissedSec = 0.22f;
+    private const float FaceMaxMissedSec = 0.42f;
+    private const float FaceMissedDecayTauSec = 0.475f;
+    private const float MotionMissedDecayTauSec = 0.14f;
     private const float MinFaceLockDwellSec = 1.05f;
     private const float MinMotionLockDwellSec = 0.55f;
     private const float MinMotionScoreIdle = 15.0f;
@@ -276,12 +278,12 @@ internal sealed class TargetTrackTable
                 continue;
             }
 
-            target.MissedFrames++;
+            target.MissedSec += dt;
             if (target.IsFace)
             {
                 target.StaticHoldSec += dt;
-                target.FaceConfidence *= 0.90f;
-                if (target.MissedFrames > FaceMaxMissedFrames)
+                target.FaceConfidence *= MathF.Exp(-dt / FaceMissedDecayTauSec);
+                if (target.MissedSec > FaceMaxMissedSec)
                 {
                     target.Active = false;
                     if (lockedSlot == trackIndex)
@@ -294,8 +296,8 @@ internal sealed class TargetTrackTable
             {
                 target.PositionX = Math.Clamp(target.PositionX + (target.Vx * dt * 0.45f), -1.0f, 1.0f);
                 target.HeadY = Math.Clamp(target.HeadY + (target.Vy * dt * 0.45f), -1.0f, 1.0f);
-                target.Energy *= 0.70f;
-                if (target.MissedFrames > MotionMaxMissedFrames)
+                target.Energy *= MathF.Exp(-dt / MotionMissedDecayTauSec);
+                if (target.MissedSec > MotionMaxMissedSec)
                 {
                     target.Active = false;
                     if (lockedSlot == trackIndex)
@@ -418,7 +420,7 @@ internal sealed class TargetTrackTable
         track.EyeHalfSpanX = (track.EyeHalfSpanX * 0.70f) + (face.EyeHalfSpanX * 0.30f);
         track.AreaFraction = Math.Clamp(track.EyeHalfSpanX * track.EyeHalfSpanX * 4.5f, 0.02f, 0.30f);
         track.AgeSec += dt;
-        track.MissedFrames = 0;
+        track.MissedSec = 0.0f;
 
         if ((dx * dx) + (dy * dy) > 0.00018f)
         {
@@ -469,7 +471,7 @@ internal sealed class TargetTrackTable
         track.Novelty = Math.Max(track.Novelty * 0.68f, cluster.Novelty);
         track.AreaFraction = (track.AreaFraction * 0.65f) + (cluster.AreaFraction * 0.35f);
         track.AgeSec += dt;
-        track.MissedFrames = 0;
+        track.MissedSec = 0.0f;
 
         if (!track.Confirmed && (track.AgeSec >= MotionConfirmAgeSec || IsStrongSuddenOnset(cluster)))
         {
