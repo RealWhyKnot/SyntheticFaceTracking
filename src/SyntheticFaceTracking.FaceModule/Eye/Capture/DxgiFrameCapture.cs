@@ -44,10 +44,10 @@ internal sealed unsafe class DxgiFrameCapture : IScreenFrameSource
 
         if (target.VisibleFraction >= DxgiVisibilityThreshold)
         {
-            _occludedFallback.Release();
             CaptureStatus dxgiResult = TryCaptureDxgi(target, lumaBuffer);
             if (dxgiResult != CaptureStatus.Faulted)
             {
+                _occludedFallback.Release();
                 info = BuildInfo(target, isOccludedFallback: false);
                 return dxgiResult;
             }
