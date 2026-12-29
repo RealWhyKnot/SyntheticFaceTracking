@@ -42,7 +42,7 @@ The host decides which module supplies each input. If you have hardware tracking
 
 **The ZIP won’t install.** Open it in File Explorer. You should see `SyntheticFaceTracking.dll` and `module.json` at the top level. If you see a folder full of source files, download the module ZIP from **Releases**.
 
-**The mouth stays still.** Look for `using the base model, 28 of 32 mouth channels` in the VRCFaceTracking log. Check that Windows allows desktop apps to access the microphone and that its input meter moves when you speak. A named mic that goes missing gets another try every five seconds. Clear the name to use the Windows default.
+**The mouth stays still.** Look for `using the base model, 26 of 32 mouth channels` in the VRCFaceTracking log. Check that Windows allows desktop apps to access the microphone and that its input meter moves when you speak. A named mic that goes missing gets another try every five seconds. Clear the name to use the Windows default.
 
 **The eyes look in the wrong direction.** Keep the game visible and move other windows out of the way. The eyes can follow the mouse pointer over a menu. Fast camera turns, mirrors, particles and moving backgrounds can also draw their attention. Try a lower `eye_sensitivity`.
 
