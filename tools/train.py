@@ -235,6 +235,8 @@ def bilabial_weights(batch: Batch, bilabial_mask: Tensor) -> Tensor:
 
 def aux_loss(aux: AuxHeads, hidden: Tensor, batch: Batch) -> Tensor:
     trimmed = hidden[:, WARMUP_FRAMES:].float()
+    if trimmed.shape[1] == 0:
+        return trimmed.new_tensor(0.0)
     preds = aux(trimmed)
     total = trimmed.new_tensor(0.0)
     if batch.phones is not None:

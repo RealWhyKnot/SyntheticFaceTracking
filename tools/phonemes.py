@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -117,7 +118,8 @@ def parse_textgrid_phones(text: str) -> list[tuple[float, float, str]]:
                 start = float(line.split("=", 1)[1])
                 end = float(lines[index + 1].split("=", 1)[1])
                 symbol = lines[index + 2].split("=", 1)[1].strip().strip('"')
-                intervals.append((start, end, symbol))
+                if math.isfinite(start) and math.isfinite(end):
+                    intervals.append((start, end, symbol))
             except ValueError:
                 pass
             index += 2

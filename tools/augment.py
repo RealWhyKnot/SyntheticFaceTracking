@@ -26,6 +26,8 @@ def _bucket_size(count: int) -> int:
 
 
 def coloured_noise(size: int, count: int, alpha: Tensor, device: torch.device) -> Tensor:
+    if size == 0 or count == 0:
+        return torch.empty(size, count, device=device)
     padded = _bucket_size(size)
     white = torch.randn(padded, count, device=device)
     spectrum = rfft(white, size=count, dim=1)
@@ -173,6 +175,15 @@ def augment_waveforms(
     mic_corrupt: bool = True,
 ) -> AugmentedWaveforms:
     size, count = audio.shape
+    if size == 0:
+        return AugmentedWaveforms(
+            clean_audio=audio.clone(),
+            noisy_audio=audio.clone(),
+            face=face.clone(),
+            weight=weight.clone(),
+            phones=phones.clone() if phones is not None else None,
+            is_silent=torch.zeros(0, 1, device=audio.device, dtype=torch.bool),
+        )
     frames = count // SAMPLES_PER_FRAME
     device = audio.device
     blocks = audio.reshape(size, frames, SAMPLES_PER_FRAME)
