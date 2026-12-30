@@ -7,6 +7,8 @@ namespace SyntheticFaceTracking.FaceModule.Eye.Capture;
 
 internal static unsafe class BgraLumaConverter
 {
+    private static readonly float[] ByteToNormalized = BuildByteLookup();
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Convert(byte* bgra, int rowPitch, Span<byte> destination)
     {
@@ -37,6 +39,53 @@ internal static unsafe class BgraLumaConverter
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void ConvertToLumaAndRgb(byte* bgra, int rowPitch, Span<byte> lumaDestination, Span<float> rgbDestination)
+    {
+        Convert(bgra, rowPitch, lumaDestination);
+        if (rgbDestination.IsEmpty)
+        {
+            return;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(rgbDestination.Length, FrameGeometry.RgbFloatCount, nameof(rgbDestination));
+        ref float lut = ref MemoryMarshal.GetArrayDataReference(ByteToNormalized);
+        ref float dst = ref MemoryMarshal.GetReference(rgbDestination);
+
+        for (int pixelY = 0; pixelY < FrameGeometry.Height; pixelY++)
+        {
+            byte* row = bgra + (pixelY * rowPitch);
+            int dstRow = pixelY * FrameGeometry.Width * 3;
+            for (int pixelX = 0; pixelX < FrameGeometry.Width; pixelX++)
+            {
+                int srcOff = pixelX * 4;
+                int dstOff = dstRow + (pixelX * 3);
+                Unsafe.Add(ref dst, dstOff) = Unsafe.Add(ref lut, row[srcOff + 2]);
+                Unsafe.Add(ref dst, dstOff + 1) = Unsafe.Add(ref lut, row[srcOff + 1]);
+                Unsafe.Add(ref dst, dstOff + 2) = Unsafe.Add(ref lut, row[srcOff]);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void ExpandLumaToRgb(ReadOnlySpan<byte> luma, Span<float> rgbDestination)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(luma.Length, FrameGeometry.PixelCount, nameof(luma));
+        ArgumentOutOfRangeException.ThrowIfLessThan(rgbDestination.Length, FrameGeometry.RgbFloatCount, nameof(rgbDestination));
+
+        ref float lut = ref MemoryMarshal.GetArrayDataReference(ByteToNormalized);
+        ref byte src = ref MemoryMarshal.GetReference(luma);
+        ref float dst = ref MemoryMarshal.GetReference(rgbDestination);
+        for (int index = 0; index < FrameGeometry.PixelCount; index++)
+        {
+            float value = Unsafe.Add(ref lut, Unsafe.Add(ref src, index));
+            int dstOff = index * 3;
+            Unsafe.Add(ref dst, dstOff) = value;
+            Unsafe.Add(ref dst, dstOff + 1) = value;
+            Unsafe.Add(ref dst, dstOff + 2) = value;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void ConvertAvx2(byte* bgra, int rowPitch, Span<byte> destination)
     {
         Vector256<sbyte> weights = Vector256.Create(0x00264B0F).AsSByte();
@@ -63,5 +112,16 @@ internal static unsafe class BgraLumaConverter
                 Vector256.StoreUnsafe(packed, ref dst, (nuint)(dstRow + pixelX));
             }
         }
+    }
+
+    private static float[] BuildByteLookup()
+    {
+        float[] table = new float[256];
+        for (int value = 0; value < 256; value++)
+        {
+            table[value] = (value / 127.5f) - 1.0f;
+        }
+
+        return table;
     }
 }

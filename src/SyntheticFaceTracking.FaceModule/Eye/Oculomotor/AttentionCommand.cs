@@ -15,10 +15,10 @@ internal readonly record struct AttentionCommand(
     float FoveatedLuminance,
     bool IsTrackingActive,
     bool IsResting,
-    bool IsMenuMode,
     bool SceneCutOccurred,
     bool IsFaceAnchor = false,
-    float FaceEyeHalfSpanX = 0.0f)
+    float FaceEyeHalfSpanX = 0.0f,
+    bool FastHeadTurn = false)
 {
     public static AttentionCommand Resting { get; } = new(
         TargetX: 0.0f,
@@ -32,6 +32,5 @@ internal readonly record struct AttentionCommand(
         FoveatedLuminance: 0.45f,
         IsTrackingActive: false,
         IsResting: true,
-        IsMenuMode: false,
         SceneCutOccurred: false);
 }

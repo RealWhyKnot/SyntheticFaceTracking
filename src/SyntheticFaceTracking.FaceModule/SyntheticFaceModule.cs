@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using SyntheticFaceTracking.FaceModule.Eye;
 using SyntheticFaceTracking.FaceModule.Eye.Capture;
 using SyntheticFaceTracking.FaceModule.Eye.Oculomotor;
+using SyntheticFaceTracking.FaceModule.Eye.Vision;
 using SyntheticFaceTracking.Recorder;
 using VRCFaceTracking;
 using VRCFaceTracking.Core.Library;
@@ -72,21 +73,27 @@ public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
                 if (useExpression)
                 {
                     FaceModel model = LoadModel(log);
+                    VoiceEmotionModel? emotionModel = LoadEmotionModel(log);
                     _mapper = model.Mapper;
-                    _stream = new FaceStream(model, _time, settings.ClampedExpressionStrength);
+                    _stream = new FaceStream(model, _time, settings.ClampedExpressionStrength, emotionModel);
                     _mic = new AudioCaptureService(settings.Microphone, _time, log);
-                    log.Info($"using the {model.Header.Name} model, {model.Header.Supported.Count(used => used)} of {model.Header.Outputs} mouth channels");
+                    string emotionNote = emotionModel is not null ? ", 8-emotion voice engine" : string.Empty;
+                    log.Info($"using the {model.Header.Name} model, {model.Header.Supported.Count(used => used)} of {model.Header.Outputs} mouth channels{emotionNote}");
                 }
 
                 if (useEye)
                 {
+                    var eyeFaceModel = EyeFaceModel.TryLoadEmbedded();
                     _eyeStream = new EyeStream(
-                        () => new DxgiFrameCapture(_time, settings.EyeTargetWindow),
+                        () => new WindowFrameCapture(_time, settings.EyeTargetWindow),
                         _time,
                         settings.ClampedEyeSensitivity,
                         settings.EyeIdleLookEnabled,
-                        expressionStrength: settings.ClampedExpressionStrength);
-                    log.Info("screen-driven VRChat eye tracking enabled");
+                        expressionStrength: settings.ClampedExpressionStrength,
+                        eyeFaceModel: eyeFaceModel,
+                        poseSource: new OpenVrPoseSource(_time));
+                    string faceMode = eyeFaceModel is not null ? "neural eye-face detector" : "heuristic fallback";
+                    log.Info($"screen-driven VRChat eye tracking enabled ({faceMode}, optional OpenVR pose)");
                 }
 
                 return (useEye, useExpression);
@@ -194,14 +201,15 @@ public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
         }
 
         ReadOnlySpan<float> channels = _stream.Sample();
-        _mapper.Write(channels, UnifiedTracking.Data.Shapes);
+        VoiceEmotionState emotion = _stream.CurrentEmotion;
+        _mapper.Write(channels, UnifiedTracking.Data.Shapes, emotion);
         if (!wanted && _stream.IsSettled)
         {
             _hasExpressionOutput = false;
             return default;
         }
 
-        return _mapper.ExtractVoiceContext(channels);
+        return _mapper.ExtractVoiceContext(channels, emotion);
     }
 
     private bool UpdateEye(bool moduleActive, VoiceContext voice)
@@ -256,10 +264,39 @@ public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
         || MathF.Abs(previousPose.RightOpenness - nextPose.RightOpenness) >= EyeChangeDeadband
         || MathF.Abs(previousPose.PupilDiameterMm - nextPose.PupilDiameterMm) >= PupilChangeDeadband
         || MathF.Abs(previousPose.EyeWideLeft - nextPose.EyeWideLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.EyeWideRight - nextPose.EyeWideRight) >= EyeChangeDeadband
         || MathF.Abs(previousPose.EyeSquintLeft - nextPose.EyeSquintLeft) >= EyeChangeDeadband
         || MathF.Abs(previousPose.EyeSquintRight - nextPose.EyeSquintRight) >= EyeChangeDeadband
         || MathF.Abs(previousPose.BrowInnerUpLeft - nextPose.BrowInnerUpLeft) >= EyeChangeDeadband
-        || MathF.Abs(previousPose.BrowLowererLeft - nextPose.BrowLowererLeft) >= EyeChangeDeadband;
+        || MathF.Abs(previousPose.BrowInnerUpRight - nextPose.BrowInnerUpRight) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowOuterUpLeft - nextPose.BrowOuterUpLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowOuterUpRight - nextPose.BrowOuterUpRight) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowLowererLeft - nextPose.BrowLowererLeft) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowLowererRight - nextPose.BrowLowererRight) >= EyeChangeDeadband
+        || MathF.Abs(previousPose.BrowPinchLeft - nextPose.BrowPinchLeft) >= EyeChangeDeadband;
+
+    private static VoiceEmotionModel? LoadEmotionModel(ModuleLog log)
+    {
+        string folder = ModuleSettings.Folder;
+        if (!string.IsNullOrWhiteSpace(folder) && Path.IsPathRooted(folder))
+        {
+            string custom = Path.Combine(folder, "voice_emotion.sftm");
+            if (File.Exists(custom))
+            {
+                try
+                {
+                    using FileStream file = File.OpenRead(custom);
+                    return VoiceEmotionModel.Load(file);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    log.Warn($"could not use voice_emotion.sftm ({ex.Message}); falling back to the built-in emotion model");
+                }
+            }
+        }
+
+        return VoiceEmotionModel.TryLoadEmbedded();
+    }
 
     private static FaceModel LoadModel(ModuleLog log)
     {

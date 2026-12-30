@@ -6,18 +6,18 @@ internal sealed class TargetTrackTable
 {
     public const int MaxTracks = 8;
 
-    private const float MotionMatchRadius = 0.36f;
+    private const float MotionMatchRadius = 0.34f;
     private const float FaceMatchRadius = 0.28f;
     private const float MotionConfirmAgeSec = 0.24f;
-    private const float FaceConfirmAgeSec = 0.20f;
+    private const float FaceConfirmAgeSec = 0.14f;
     private const float MotionMaxMissedSec = 0.22f;
     private const float FaceMaxMissedSec = 0.42f;
     private const float FaceMissedDecayTauSec = 0.475f;
     private const float MotionMissedDecayTauSec = 0.14f;
-    private const float MinFaceLockDwellSec = 1.05f;
+    private const float MinFaceLockDwellSec = 1.25f;
     private const float MinMotionLockDwellSec = 0.55f;
-    private const float MinMotionScoreIdle = 15.0f;
-    private const float MinMotionScoreWithFace = 26.0f;
+    private const float MinMotionScoreIdle = 18.0f;
+    private const float MinMotionScoreWithFace = 38.0f;
     private const float MotionIorDecayTauSec = 7.5f;
     private const float FaceIorDecayTauSec = 5.0f;
 
@@ -31,8 +31,17 @@ internal sealed class TargetTrackTable
         ReadOnlySpan<FaceAnchor> faces,
         ReadOnlySpan<SalientCluster> clusters,
         ref int lockedSlot,
+        float dt) =>
+        Update(faces, clusters, default, ref lockedSlot, dt);
+
+    public float Update(
+        ReadOnlySpan<FaceAnchor> faces,
+        ReadOnlySpan<SalientCluster> clusters,
+        EgoMotionEstimate ego,
+        ref int lockedSlot,
         float dt)
     {
+        WarpForEgoMotion(ego);
         Span<bool> matched = stackalloc bool[MaxTracks];
         float arousalDelta = 0.0f;
 
@@ -40,6 +49,34 @@ internal sealed class TargetTrackTable
         arousalDelta += MatchMotionClusters(clusters, matched, dt);
         UpdateUnmatched(matched, ref lockedSlot, dt);
         return arousalDelta;
+    }
+
+    private void WarpForEgoMotion(EgoMotionEstimate ego)
+    {
+        if (ego.IsSceneCut || ego.Confidence < 0.30f)
+        {
+            return;
+        }
+
+        float deltaNormX = ego.ShiftX / (FrameGeometry.Width * 0.5f);
+        float deltaNormY = -ego.ShiftY / (FrameGeometry.Height * 0.5f);
+        if (MathF.Abs(deltaNormX) < 0.002f && MathF.Abs(deltaNormY) < 0.002f)
+        {
+            return;
+        }
+
+        for (int trackIndex = 0; trackIndex < MaxTracks; trackIndex++)
+        {
+            ref TrackedTarget target = ref _tracks[trackIndex];
+            if (!target.Active)
+            {
+                continue;
+            }
+
+            target.PositionX = Math.Clamp(target.PositionX + deltaNormX, -1.0f, 1.0f);
+            target.PositionY = Math.Clamp(target.PositionY + deltaNormY, -1.0f, 1.0f);
+            target.HeadY = Math.Clamp(target.HeadY + deltaNormY, -1.0f, 1.0f);
+        }
     }
 
     public void AgeWithoutDetections(ref int lockedSlot, float dt)

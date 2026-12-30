@@ -6,7 +6,7 @@ internal sealed unsafe class GdiOccludedCapture : IDisposable
 {
     private const int MaxWindowDimension = 16384;
     private const long GdiError = -1;
-    private static readonly TimeSpan CaptureInterval = TimeSpan.FromMilliseconds(83);
+    private static readonly TimeSpan CaptureInterval = TimeSpan.FromMilliseconds(50);
 
     private readonly TimeProvider _time;
 
@@ -26,7 +26,10 @@ internal sealed unsafe class GdiOccludedCapture : IDisposable
         _time = time;
     }
 
-    public CaptureStatus TryCapture(TargetWindowInfo target, Span<byte> lumaBuffer)
+    public CaptureStatus TryCapture(TargetWindowInfo target, Span<byte> lumaBuffer) =>
+        TryCapture(target, lumaBuffer, []);
+
+    public CaptureStatus TryCapture(TargetWindowInfo target, Span<byte> lumaBuffer, Span<float> rgbBuffer)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(lumaBuffer.Length, FrameGeometry.PixelCount, nameof(lumaBuffer));
 
@@ -72,7 +75,7 @@ internal sealed unsafe class GdiOccludedCapture : IDisposable
             return CaptureStatus.Faulted;
         }
 
-        BgraLumaConverter.Convert((byte*)(nint)_smallBits, FrameGeometry.Width * 4, lumaBuffer);
+        BgraLumaConverter.ConvertToLumaAndRgb((byte*)(nint)_smallBits, FrameGeometry.Width * 4, lumaBuffer, rgbBuffer);
         _lastCaptureAt = now;
         return CaptureStatus.Captured;
     }

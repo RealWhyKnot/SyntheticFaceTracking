@@ -222,6 +222,38 @@ internal sealed class StereoLayoutDetector
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public static void ExpandRightHalfRgbInPlace(Span<float> rgbFrame)
+    {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(rgbFrame.Length, FrameGeometry.RgbFloatCount, nameof(rgbFrame));
+        const int Half = FrameGeometry.HalfWidth;
+        const int HalfFloats = Half * 3;
+        const int RowFloats = FrameGeometry.Width * 3;
+        Span<float> rowCopy = stackalloc float[HalfFloats];
+        ref float data = ref MemoryMarshal.GetReference(rgbFrame);
+
+        for (int pixelY = 0; pixelY < FrameGeometry.Height; pixelY++)
+        {
+            int row = pixelY * RowFloats;
+            rgbFrame.Slice(row + HalfFloats, HalfFloats).CopyTo(rowCopy);
+            for (int pixelX = 0; pixelX < Half; pixelX++)
+            {
+                int src0 = pixelX * 3;
+                int src1 = pixelX + 1 < Half ? src0 + 3 : src0;
+                int dst0 = row + (pixelX * 6);
+                float r0 = rowCopy[src0];
+                float g0 = rowCopy[src0 + 1];
+                float b0 = rowCopy[src0 + 2];
+                Unsafe.Add(ref data, dst0) = r0;
+                Unsafe.Add(ref data, dst0 + 1) = g0;
+                Unsafe.Add(ref data, dst0 + 2) = b0;
+                Unsafe.Add(ref data, dst0 + 3) = (r0 + rowCopy[src1]) * 0.5f;
+                Unsafe.Add(ref data, dst0 + 4) = (g0 + rowCopy[src1 + 1]) * 0.5f;
+                Unsafe.Add(ref data, dst0 + 5) = (b0 + rowCopy[src1 + 2]) * 0.5f;
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void ExpandRightHalfInPlace(Span<byte> frame)
     {
         const int Half = FrameGeometry.HalfWidth;

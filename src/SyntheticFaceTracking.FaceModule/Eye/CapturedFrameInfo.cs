@@ -5,7 +5,4 @@ internal readonly record struct CapturedFrameInfo(
     int SourceHeight,
     bool IsForeground,
     bool IsOccludedFallback,
-    bool CursorVisible,
-    float CursorNormX,
-    float CursorNormY,
     bool WindowFound);

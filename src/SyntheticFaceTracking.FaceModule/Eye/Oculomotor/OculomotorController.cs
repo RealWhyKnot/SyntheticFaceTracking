@@ -2,20 +2,20 @@ namespace SyntheticFaceTracking.FaceModule.Eye.Oculomotor;
 
 internal sealed class OculomotorController
 {
-    private const float SaccadeTriggerDist = 0.072f;
-    private const float SaccadeRefractoryDist = 0.20f;
-    private const float SaccadeRefractorySec = 0.18f;
-    private const float SaccadeRedirectDist = 0.20f;
-    private const float GazeBlinkThreshold = 0.26f;
-    private const float BlinkCloseSec = 0.062f;
-    private const float BlinkHoldSec = 0.018f;
-    private const float BlinkOpenSec = 0.132f;
-    private const float SettledTolerance = 0.0005f;
-    private const float MaxGazeX = 0.78f;
-    private const float MaxGazeUp = 0.60f;
-    private const float MaxGazeDown = 0.66f;
+    private const float MaxGazeX = 0.72f;
+    private const float MaxGazeUp = 0.54f;
+    private const float MaxGazeDown = 0.60f;
+    private const float SaccadeTriggerDist = 0.055f;
+    private const float SaccadeRefractorySec = 0.145f;
+    private const float GazeBlinkThreshold = 0.30f;
+    private const float BlinkCloseSec = 0.068f;
+    private const float BlinkHoldSec = 0.024f;
+    private const float BlinkOpenSec = 0.120f;
+    private const float SettledTolerance = 0.002f;
 
+    private readonly EyeExpressionBlender _expressions;
     private uint _rngState;
+
     private float _saccadeStartX;
     private float _saccadeStartY;
     private float _saccadeEndX;
@@ -23,13 +23,17 @@ internal sealed class OculomotorController
     private float _saccadeElapsed;
     private float _saccadeDuration;
     private float _saccadeOvershoot;
-    private float _saccadeCooldownSec;
     private bool _inSaccade;
+    private float _saccadeCooldownSec;
 
     private float _microX;
     private float _microY;
     private float _microTimerSec;
-    private float _driftPhase;
+    private float _ouFastX;
+    private float _ouFastY;
+    private float _ouSlowX;
+    private float _ouSlowY;
+    private float _browDrift;
 
     private float _triangleX;
     private float _triangleY;
@@ -51,25 +55,15 @@ internal sealed class OculomotorController
     private bool _inBlink;
     private bool _pendingDoubleBlink;
     private bool _wasSpeaking;
-
-    private readonly float _expressionStrength;
-    private float _pupilMm = 4.5f;
-    private float _convergence;
-    private float _speechFast;
-    private float _speechSlow;
-    private float _squintLeft;
-    private float _squintRight;
-    private float _wide;
-    private float _browUp;
-    private float _browDown;
+    private bool _wasFastHeadTurn;
 
     public OculomotorController(uint seed = 0x1337C0DE, float expressionStrength = 1.0f)
     {
         _rngState = seed == 0 ? 1u : seed;
-        _expressionStrength = Math.Clamp(expressionStrength, 0.5f, 2.0f);
+        _expressions = new EyeExpressionBlender(expressionStrength);
         _blinkTimerSec = NextRange(2.8f, 5.4f);
         _microTimerSec = NextRange(0.9f, 2.2f);
-        _nextAversionAtSec = NextRange(1.6f, 3.2f);
+        _nextAversionAtSec = NextRange(2.2f, 3.6f);
     }
 
     public bool IsSettled { get; private set; } = true;
@@ -85,8 +79,36 @@ internal sealed class OculomotorController
         CurrentGazeX = 0.0f;
         CurrentGazeY = 0.0f;
         ResetSaccadeAndBlink();
-        ResetSocialAndAux();
+        ResetDriftAndSocial();
+        _expressions.Reset();
         IsSettled = true;
+    }
+
+    public EyePose Step(AttentionCommand command, VoiceContext voice, float deltaSeconds)
+    {
+        float dt = ClampFinite(deltaSeconds, 0.001f, 0.1f, 0.016f);
+        if (command.IsResting)
+        {
+            return StepResting(dt);
+        }
+
+        IsSettled = false;
+        StepSpeechAversion(command, voice, dt);
+        StepFaceTriangle(command, dt);
+        float offsetX = _aversionActive ? _aversionTargetX : _triangleX;
+        float offsetY = _aversionActive ? _aversionTargetY : _triangleY;
+        float targetX = ClampFinite(command.TargetX, -MaxGazeX, MaxGazeX, 0.0f);
+        float targetY = ClampFinite(command.TargetY, -MaxGazeDown, MaxGazeUp, 0.0f);
+        float stabX = ClampFinite(command.StabilizationX, -0.4f, 0.4f, 0.0f);
+        float stabY = ClampFinite(command.StabilizationY, -0.4f, 0.4f, 0.0f);
+        float desiredX = Math.Clamp(targetX + stabX + offsetX, -MaxGazeX, MaxGazeX);
+        float desiredY = Math.Clamp(targetY + stabY + offsetY, -MaxGazeDown, MaxGazeUp);
+
+        StepGaze(desiredX, desiredY, command, dt);
+        float blinkAmount = StepBlink(command, voice, dt);
+        _expressions.Step(command, voice, CurrentGazeY, blinkAmount, _aversionActive, dt);
+
+        return ComposePose(blinkAmount);
     }
 
     private void ResetSaccadeAndBlink()
@@ -107,57 +129,30 @@ internal sealed class OculomotorController
         _inBlink = false;
         _pendingDoubleBlink = false;
         _wasSpeaking = false;
+        _wasFastHeadTurn = false;
     }
 
-    private void ResetSocialAndAux()
+    private void ResetDriftAndSocial()
     {
         _microX = 0.0f;
         _microY = 0.0f;
         _microTimerSec = NextRange(0.9f, 2.2f);
-        _driftPhase = 0.0f;
+        _ouFastX = 0.0f;
+        _ouFastY = 0.0f;
+        _ouSlowX = 0.0f;
+        _ouSlowY = 0.0f;
+        _browDrift = 0.0f;
         _triangleX = 0.0f;
         _triangleY = 0.0f;
         _triangleTimerSec = 0.65f;
         _triangleSpot = -1;
         _speakingStreakSec = 0.0f;
-        _nextAversionAtSec = NextRange(1.6f, 3.2f);
+        _nextAversionAtSec = NextRange(2.2f, 3.6f);
         _aversionActive = false;
         _aversionRemainSec = 0.0f;
         _aversionTargetX = 0.0f;
         _aversionTargetY = 0.0f;
         _lastAversionSide = 1.0f;
-        _pupilMm = 4.5f;
-        _convergence = 0.0f;
-        _speechFast = 0.0f;
-        _speechSlow = 0.0f;
-        _squintLeft = 0.0f;
-        _squintRight = 0.0f;
-        _wide = 0.0f;
-        _browUp = 0.0f;
-        _browDown = 0.0f;
-    }
-
-    public EyePose Step(AttentionCommand command, VoiceContext voice, float deltaSeconds)
-    {
-        float dt = Math.Clamp(deltaSeconds, 0.001f, 0.1f);
-        if (command.IsResting)
-        {
-            return StepResting(dt);
-        }
-
-        IsSettled = false;
-        StepSpeechAversion(command, voice, dt);
-        StepFaceTriangle(command, dt);
-        float offsetX = _aversionActive ? _aversionTargetX : _triangleX;
-        float offsetY = _aversionActive ? _aversionTargetY : _triangleY;
-        float desiredX = Math.Clamp(command.TargetX + command.StabilizationX + offsetX, -MaxGazeX, MaxGazeX);
-        float desiredY = Math.Clamp(command.TargetY + command.StabilizationY + offsetY, -MaxGazeDown, MaxGazeUp);
-
-        StepGaze(desiredX, desiredY, command, dt);
-        float blinkAmount = StepBlink(command, voice, dt);
-        StepPupilAndAuxShapes(command, voice, blinkAmount, dt);
-
-        return ComposePose(blinkAmount);
     }
 
     private EyePose StepResting(float dt)
@@ -166,77 +161,62 @@ internal sealed class OculomotorController
         _saccadeCooldownSec = 0.0f;
         _inBlink = false;
         _pendingDoubleBlink = false;
-        _wasSpeaking = false;
+        _wasFastHeadTurn = false;
         _aversionActive = false;
         _aversionRemainSec = 0.0f;
         _speakingStreakSec = 0.0f;
         _triangleX = 0.0f;
         _triangleY = 0.0f;
+        _triangleSpot = -1;
 
-        float step = 1.0f - MathF.Exp(-dt / 0.14f);
+        float step = 1.0f - MathF.Exp(-dt / 0.16f);
         CurrentGazeX = MoveTowardZero(CurrentGazeX, step);
         CurrentGazeY = MoveTowardZero(CurrentGazeY, step);
         _microX = MoveTowardZero(_microX, step);
         _microY = MoveTowardZero(_microY, step);
-        _convergence = MoveTowardZero(_convergence, step);
-        _squintLeft = MoveTowardZero(_squintLeft, step);
-        _squintRight = MoveTowardZero(_squintRight, step);
-        _wide = MoveTowardZero(_wide, step);
-        _browUp = MoveTowardZero(_browUp, step);
-        _browDown = MoveTowardZero(_browDown, step);
-        _speechFast = MoveTowardZero(_speechFast, step);
-        _speechSlow = MoveTowardZero(_speechSlow, step);
-
-        float pupilErr = 4.5f - _pupilMm;
-        _pupilMm = MathF.Abs(pupilErr) < SettledTolerance ? 4.5f : _pupilMm + (pupilErr * step);
+        _ouFastX = MoveTowardZero(_ouFastX, step);
+        _ouFastY = MoveTowardZero(_ouFastY, step);
+        _ouSlowX = MoveTowardZero(_ouSlowX, step);
+        _ouSlowY = MoveTowardZero(_ouSlowY, step);
+        _browDrift = MoveTowardZero(_browDrift, step);
+        _expressions.StepResting(step);
 
         IsSettled = CurrentGazeX == 0.0f
             && CurrentGazeY == 0.0f
             && _microX == 0.0f
             && _microY == 0.0f
-            && _convergence == 0.0f
-            && _squintLeft == 0.0f
-            && _squintRight == 0.0f
-            && _wide == 0.0f
-            && _browUp == 0.0f
-            && _browDown == 0.0f
-            && _pupilMm == 4.5f;
-
-        return ComposePose(0.0f);
+            && _expressions.IsRestingSettled;
+        return ComposePose(blinkAmount: 0.0f);
     }
 
     private void StepGaze(float desiredX, float desiredY, AttentionCommand command, float dt)
     {
-        _saccadeCooldownSec = Math.Max(0.0f, _saccadeCooldownSec - dt);
-        float dx = desiredX - CurrentGazeX;
-        float dy = desiredY - CurrentGazeY;
-        float dist = MathF.Sqrt((dx * dx) + (dy * dy));
-        float triggerDist = _saccadeCooldownSec > 0.0f ? SaccadeRefractoryDist : SaccadeTriggerDist;
+        if (_saccadeCooldownSec > 0.0f)
+        {
+            _saccadeCooldownSec = Math.Max(0.0f, _saccadeCooldownSec - dt);
+        }
 
-        if (_inSaccade)
-        {
-            float endErrX = desiredX - _saccadeEndX;
-            float endErrY = desiredY - _saccadeEndY;
-            if (MathF.Sqrt((endErrX * endErrX) + (endErrY * endErrY)) > SaccadeRedirectDist)
-            {
-                BeginSaccade(desiredX, desiredY, dist);
-            }
-        }
-        else if (dist >= triggerDist)
-        {
-            BeginSaccade(desiredX, desiredY, dist);
-        }
+        float errorX = desiredX - CurrentGazeX;
+        float errorY = desiredY - CurrentGazeY;
+        float distance = MathF.Sqrt((errorX * errorX) + (errorY * errorY));
 
         if (_inSaccade)
         {
             AdvanceSaccade(dt);
         }
+        else if (distance >= SaccadeTriggerDist && _saccadeCooldownSec <= 0.0f)
+        {
+            BeginSaccade(desiredX, desiredY, distance);
+            AdvanceSaccade(dt);
+        }
         else
         {
-            float tau = command.IsTrackingActive ? 0.048f : 0.105f;
-            float follow = 1.0f - MathF.Exp(-dt / tau);
-            CurrentGazeX = Math.Clamp(CurrentGazeX + (dx * follow) + (command.VelocityX * dt * 0.40f), -MaxGazeX, MaxGazeX);
-            CurrentGazeY = Math.Clamp(CurrentGazeY + (dy * follow) + (command.VelocityY * dt * 0.40f), -MaxGazeDown, MaxGazeUp);
+            float pursuitRate = command.IsTrackingActive ? 7.5f : 4.2f;
+            float alpha = 1.0f - MathF.Exp(-pursuitRate * dt);
+            float velX = ClampFinite(command.VelocityX, -2.0f, 2.0f, 0.0f);
+            float velY = ClampFinite(command.VelocityY, -2.0f, 2.0f, 0.0f);
+            CurrentGazeX = Math.Clamp(CurrentGazeX + (errorX * alpha) + (velX * dt * 0.25f), -MaxGazeX, MaxGazeX);
+            CurrentGazeY = Math.Clamp(CurrentGazeY + (errorY * alpha) + (velY * dt * 0.20f), -MaxGazeDown, MaxGazeUp);
         }
 
         StepMicroMotion(dt);
@@ -244,31 +224,29 @@ internal sealed class OculomotorController
 
     private void StepFaceTriangle(AttentionCommand command, float dt)
     {
-        if (!command.IsFaceAnchor || command.IsMenuMode || _aversionActive)
+        if (!command.IsFaceAnchor || _aversionActive)
         {
-            float decay = MathF.Exp(-dt / 0.14f);
-            _triangleX *= decay;
-            _triangleY *= decay;
-            _triangleTimerSec = Math.Min(_triangleTimerSec, 0.75f);
+            _triangleX = 0.0f;
+            _triangleY = 0.0f;
+            _triangleSpot = -1;
             return;
         }
 
         _triangleTimerSec -= dt;
-        if (_triangleTimerSec > 0.0f)
+        if (_triangleTimerSec > 0.0f && _triangleSpot >= 0)
         {
             return;
         }
 
-        _triangleTimerSec = NextRange(0.75f, 1.75f);
-        float span = Math.Clamp(command.FaceEyeHalfSpanX * 0.65f, 0.024f, 0.078f);
+        float span = ClampFinite(command.FaceEyeHalfSpanX * 0.36f, 0.025f, 0.068f, 0.04f);
         float roll = NextUnit();
         int nextSpot = _triangleSpot switch
         {
             0 => roll < 0.78f ? 1 : 2,
             1 => roll < 0.78f ? 0 : 2,
-            2 => roll < 0.50f ? 0 : 1,
             _ => roll < 0.50f ? 0 : 1,
         };
+        _triangleTimerSec = nextSpot == 2 ? NextRange(0.45f, 0.90f) : NextRange(0.85f, 1.95f);
         _triangleSpot = nextSpot;
 
         (_triangleX, _triangleY) = nextSpot switch
@@ -281,7 +259,7 @@ internal sealed class OculomotorController
 
     private void StepSpeechAversion(AttentionCommand command, VoiceContext voice, float dt)
     {
-        if (command.IsMenuMode || command.IsResting)
+        if (command.IsResting || !command.IsFaceAnchor)
         {
             _aversionActive = false;
             _aversionRemainSec = 0.0f;
@@ -289,7 +267,7 @@ internal sealed class OculomotorController
             return;
         }
 
-        bool speakingNow = voice.SpeechEnergy > 0.22f;
+        bool speakingNow = ClampFinite(voice.SpeechEnergy, 0.0f, 1.0f, 0.0f) > 0.28f;
         if (!speakingNow)
         {
             _aversionActive = false;
@@ -306,7 +284,7 @@ internal sealed class OculomotorController
             {
                 _aversionActive = false;
                 _speakingStreakSec = 0.0f;
-                _nextAversionAtSec = NextRange(2.2f, 4.4f);
+                _nextAversionAtSec = NextRange(3.6f, 6.5f);
             }
 
             return;
@@ -315,11 +293,11 @@ internal sealed class OculomotorController
         if (_speakingStreakSec >= _nextAversionAtSec)
         {
             _aversionActive = true;
-            _aversionRemainSec = NextRange(0.55f, 1.20f);
+            _aversionRemainSec = NextRange(0.40f, 0.85f);
             _lastAversionSide = NextUnit() < 0.72f ? -_lastAversionSide : _lastAversionSide;
-            _aversionTargetX = _lastAversionSide * NextRange(0.16f, 0.25f);
-            _aversionTargetY = NextRange(0.06f, 0.14f);
-            if (!_inBlink && _sinceLastBlinkSec >= 1.1f && NextUnit() < 0.38f)
+            _aversionTargetX = _lastAversionSide * NextRange(0.14f, 0.21f);
+            _aversionTargetY = NextRange(-0.04f, 0.03f);
+            if (!_inBlink && _sinceLastBlinkSec >= 1.1f && NextUnit() < 0.30f)
             {
                 StartBlink(allowDouble: false);
             }
@@ -334,7 +312,7 @@ internal sealed class OculomotorController
         _saccadeEndY = targetY;
         _saccadeElapsed = 0.0f;
         _saccadeDuration = Math.Clamp(0.030f + (0.068f * distance), 0.032f, 0.095f);
-        _saccadeOvershoot = distance > 0.24f ? 0.042f : 0.0f;
+        _saccadeOvershoot = distance > 0.24f ? 0.038f : 0.0f;
         _inSaccade = true;
 
         if (!_inBlink
@@ -350,7 +328,8 @@ internal sealed class OculomotorController
     {
         _saccadeElapsed += dt;
         float progress = Math.Clamp(_saccadeElapsed / _saccadeDuration, 0.0f, 1.0f);
-        float smooth = progress * progress * progress * (10.0f + (progress * (-15.0f + (6.0f * progress))));
+        float warped = 1.0f - MathF.Pow(1.0f - progress, 1.38f);
+        float smooth = warped * warped * (3.0f - (2.0f * warped));
         float overshoot = _saccadeOvershoot * MathF.Sin(progress * MathF.PI) * progress;
         float blend = smooth + overshoot;
 
@@ -368,7 +347,15 @@ internal sealed class OculomotorController
 
     private void StepMicroMotion(float dt)
     {
-        _driftPhase += dt;
+        float sqrtDt = MathF.Sqrt(dt);
+        float fastDecay = MathF.Exp(-dt / 0.55f);
+        float slowDecay = MathF.Exp(-dt / 2.80f);
+        _ouFastX = Math.Clamp((_ouFastX * fastDecay) + (NextSigned() * 0.0042f * sqrtDt), -0.008f, 0.008f);
+        _ouFastY = Math.Clamp((_ouFastY * fastDecay) + (NextSigned() * 0.0032f * sqrtDt), -0.006f, 0.006f);
+        _ouSlowX = Math.Clamp((_ouSlowX * slowDecay) + (NextSigned() * 0.0024f * sqrtDt), -0.007f, 0.007f);
+        _ouSlowY = Math.Clamp((_ouSlowY * slowDecay) + (NextSigned() * 0.0018f * sqrtDt), -0.005f, 0.005f);
+        _browDrift = Math.Clamp((_browDrift * slowDecay) + (NextSigned() * 0.025f * sqrtDt), -0.045f, 0.045f);
+
         _microTimerSec -= dt;
         if (!_inSaccade && !_inBlink && _microTimerSec <= 0.0f)
         {
@@ -390,7 +377,7 @@ internal sealed class OculomotorController
     {
         _sinceLastBlinkSec += dt;
 
-        bool speakingNow = voice.SpeechEnergy > 0.22f;
+        bool speakingNow = ClampFinite(voice.SpeechEnergy, 0.0f, 1.0f, 0.0f) > 0.22f;
         if (_wasSpeaking && !speakingNow && !_inBlink && _sinceLastBlinkSec >= 1.8f && NextUnit() < 0.45f)
         {
             _blinkTimerSec = Math.Min(_blinkTimerSec, NextRange(0.05f, 0.24f));
@@ -398,11 +385,23 @@ internal sealed class OculomotorController
 
         _wasSpeaking = speakingNow;
 
+        bool headTurnRising = command.FastHeadTurn && !_wasFastHeadTurn;
+        _wasFastHeadTurn = command.FastHeadTurn;
+        if (headTurnRising && !_inBlink && _sinceLastBlinkSec >= 0.80f && NextUnit() < 0.38f)
+        {
+            StartBlink(allowDouble: false);
+        }
+
         if (command.SceneCutOccurred && !_inBlink && _sinceLastBlinkSec >= 0.75f && NextUnit() < 0.55f)
         {
             StartBlink(allowDouble: false);
         }
 
+        return AdvanceBlinkEnvelope(dt);
+    }
+
+    private float AdvanceBlinkEnvelope(float dt)
+    {
         if (!_inBlink)
         {
             _blinkTimerSec -= dt;
@@ -420,16 +419,8 @@ internal sealed class OculomotorController
         {
             _inBlink = false;
             _sinceLastBlinkSec = 0.0f;
-            if (_pendingDoubleBlink)
-            {
-                _pendingDoubleBlink = false;
-                _blinkTimerSec = NextRange(0.14f, 0.22f);
-            }
-            else
-            {
-                _blinkTimerSec = NextRange(2.8f, 6.2f);
-            }
-
+            _blinkTimerSec = _pendingDoubleBlink ? NextRange(0.14f, 0.22f) : NextRange(2.8f, 6.2f);
+            _pendingDoubleBlink = false;
             return 0.0f;
         }
 
@@ -454,124 +445,39 @@ internal sealed class OculomotorController
         _inBlink = true;
         _blinkElapsed = 0.0f;
         float roll = NextUnit();
-        _blinkDepth = roll < 0.14f ? NextRange(0.58f, 0.72f) : 1.0f;
+        _blinkDepth = roll < 0.14f ? NextRange(0.68f, 0.78f) : 1.0f;
         _pendingDoubleBlink = allowDouble && roll > 0.93f;
-    }
-
-    private void StepPupilAndAuxShapes(AttentionCommand command, VoiceContext voice, float blinkAmount, float dt)
-    {
-        float targetPupil = 6.2f - (3.1f * Math.Clamp(command.FoveatedLuminance, 0.0f, 1.0f))
-            + (0.55f * command.Arousal)
-            + (0.32f * voice.SpeechEnergy);
-        targetPupil = Math.Clamp(targetPupil, 2.8f, 7.2f);
-        float pupilTau = targetPupil < _pupilMm ? 0.35f : 0.90f;
-        _pupilMm += (targetPupil - _pupilMm) * (1.0f - MathF.Exp(-dt / pupilTau));
-
-        float smoothFast = 1.0f - MathF.Exp(-dt / 0.065f);
-        float smoothMed = 1.0f - MathF.Exp(-dt / 0.12f);
-        float smoothSlow = 1.0f - MathF.Exp(-dt / 0.42f);
-
-        _convergence += (command.Convergence - _convergence) * smoothMed;
-        _speechFast += (voice.SpeechEnergy - _speechFast) * smoothFast;
-        _speechSlow += (voice.SpeechEnergy - _speechSlow) * smoothSlow;
-        float vocalBurst = Math.Clamp((_speechFast - _speechSlow) * 2.4f, 0.0f, 1.0f);
-
-        StepLidAndBrowShapes(command, voice, blinkAmount, vocalBurst, smoothFast, smoothMed);
-    }
-
-    private void StepLidAndBrowShapes(
-        AttentionCommand command,
-        VoiceContext voice,
-        float blinkAmount,
-        float vocalBurst,
-        float smoothFast,
-        float smoothMed)
-    {
-        float gain = _expressionStrength;
-        float focusSquint = (command.Convergence * 2.6f) + (command.IsMenuMode ? 0.08f : 0.0f);
-        float blinkScale = 1.0f - (blinkAmount * 0.70f);
-        float smileSquintL = SmoothStep(0.18f, 0.65f, voice.SmileLeft) * 0.66f;
-        float smileSquintR = SmoothStep(0.18f, 0.65f, voice.SmileRight) * 0.66f;
-        float targetSquintL = Math.Clamp((smileSquintL + focusSquint) * gain * blinkScale, 0.0f, 0.72f);
-        float targetSquintR = Math.Clamp((smileSquintR + focusSquint) * gain * blinkScale, 0.0f, 0.72f);
-        _squintLeft += (targetSquintL - _squintLeft) * smoothFast;
-        _squintRight += (targetSquintR - _squintRight) * smoothFast;
-
-        float smileDamp = 1.0f - (Math.Max(_squintLeft, _squintRight) * 0.65f);
-        float upwardWide = SmoothStep(0.08f, 0.50f, CurrentGazeY) * 0.38f;
-        float burstWide = (vocalBurst * 0.24f) + (command.Arousal * 0.30f);
-        float targetWide = Math.Clamp((upwardWide + burstWide) * gain * (1.0f - blinkAmount) * smileDamp, 0.0f, 0.62f);
-        _wide += (targetWide - _wide) * smoothFast;
-
-        float listenBreath = command.IsFaceAnchor ? (0.5f + (0.5f * MathF.Sin(_driftPhase * 0.95f))) * 0.04f : 0.0f;
-        float speechBrow = (_speechSlow * 0.28f) + (vocalBurst * 0.38f);
-        float gazeBrowUp = SmoothStep(0.06f, 0.48f, CurrentGazeY) * 0.30f;
-        float targetBrowUp = Math.Clamp((gazeBrowUp + speechBrow + (command.Arousal * 0.26f) + listenBreath) * gain, 0.0f, 0.66f);
-
-        float gazeBrowDown = SmoothStep(-0.14f, -0.54f, CurrentGazeY) * 0.16f;
-        float thinkFurrow = _aversionActive ? 0.15f : 0.0f;
-        float effortFurrow = (voice.Effort * 0.36f) + (command.IsMenuMode ? 0.10f : 0.0f) + (command.Convergence * 2.2f);
-        float rawBrowDown = (gazeBrowDown + thinkFurrow + effortFurrow) * gain;
-        float targetBrowDown = Math.Clamp(rawBrowDown * (1.0f - (targetBrowUp * 0.65f)), 0.0f, 0.48f);
-
-        _browUp += (targetBrowUp - _browUp) * smoothMed;
-        _browDown += (targetBrowDown - _browDown) * smoothMed;
     }
 
     private EyePose ComposePose(float blinkAmount)
     {
-        float driftX = IsSettled ? 0.0f : (MathF.Sin(_driftPhase * 0.73f) * 0.005f) + (MathF.Sin(_driftPhase * 1.91f) * 0.003f);
-        float driftY = IsSettled ? 0.0f : (MathF.Cos(_driftPhase * 0.59f) * 0.004f) + (MathF.Sin(_driftPhase * 1.37f) * 0.002f);
+        float driftX = IsSettled ? 0.0f : _ouFastX + _ouSlowX;
+        float driftY = IsSettled ? 0.0f : _ouFastY + _ouSlowY;
 
         float baseX = CurrentGazeX + _microX + driftX;
         float baseY = CurrentGazeY + _microY + driftY + (blinkAmount * 0.06f);
 
-        float leftX = Math.Clamp(baseX + _convergence, -MaxGazeX, MaxGazeX);
-        float rightX = Math.Clamp(baseX - _convergence, -MaxGazeX, MaxGazeX);
+        float leftX = Math.Clamp(baseX + _expressions.Convergence, -MaxGazeX, MaxGazeX);
+        float rightX = Math.Clamp(baseX - _expressions.Convergence, -MaxGazeX, MaxGazeX);
         float eyeY = Math.Clamp(baseY, -MaxGazeDown, MaxGazeUp);
+        float browBias = IsSettled ? 0.0f : _browDrift;
 
-        float lidFollow = 1.0f - (0.34f * Math.Max(0.0f, -eyeY));
-        float openBase = Math.Clamp(lidFollow * (1.0f - blinkAmount), 0.0f, 1.0f);
-        float asym = blinkAmount > 0.01f ? 0.008f * MathF.Sin(blinkAmount * MathF.PI) : 0.0f;
-        float leftOpen = Math.Clamp(openBase + asym, 0.0f, 1.0f);
-        float rightOpen = Math.Clamp(openBase - asym, 0.0f, 1.0f);
-        float browBias = IsSettled ? 0.0f : MathF.Sin(_driftPhase * 0.41f) * 0.045f;
-        float browUpL = Math.Clamp(_browUp * (1.0f + browBias), 0.0f, 1.0f);
-        float browUpR = Math.Clamp(_browUp * (1.0f - browBias), 0.0f, 1.0f);
-
-        return new EyePose(
-            leftX,
-            eyeY,
-            rightX,
-            eyeY,
-            leftOpen,
-            rightOpen,
-            _pupilMm,
-            _wide,
-            _wide,
-            _squintLeft,
-            _squintRight,
-            browUpL,
-            browUpR,
-            browUpL * 0.86f,
-            browUpR * 0.86f,
-            _browDown,
-            _browDown,
-            _browDown * 0.72f,
-            _browDown * 0.72f);
+        return _expressions.ComposePose(leftX, rightX, eyeY, blinkAmount, browBias);
     }
 
     private static float MoveTowardZero(float value, float step)
     {
+        if (!float.IsFinite(value) || !float.IsFinite(step))
+        {
+            return 0.0f;
+        }
+
         float next = value * (1.0f - step);
         return MathF.Abs(next) < SettledTolerance ? 0.0f : next;
     }
 
-    private static float SmoothStep(float edge0, float edge1, float value)
-    {
-        float progress = Math.Clamp((value - edge0) / (edge1 - edge0), 0.0f, 1.0f);
-        return progress * progress * (3.0f - (2.0f * progress));
-    }
+    private static float ClampFinite(float value, float min, float max, float fallback) =>
+        float.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
 
     private float NextUnit()
     {
@@ -582,6 +488,8 @@ internal sealed class OculomotorController
         _rngState = randomBits;
         return (randomBits & 0x00FFFFFFu) / 16777216.0f;
     }
+
+    private float NextSigned() => (NextUnit() * 2.0f) - 1.0f;
 
     private float NextRange(float min, float max) => min + ((max - min) * NextUnit());
 }

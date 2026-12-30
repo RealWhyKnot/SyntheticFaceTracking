@@ -17,11 +17,14 @@ internal sealed class EyeStream : IDisposable
     private readonly TimeProvider _time;
     private readonly StereoLayoutDetector _stereo = new();
     private readonly MotionSaliencyAnalyzer _saliency = new();
-    private readonly FaceAnchorDetector _faceDetector = new();
+    private readonly FaceAnchorDetector _legacyFaceDetector = new();
+    private readonly EyeFaceDetector? _neuralFaceDetector;
+    private readonly IOpenVrPoseSource? _poseSource;
     private readonly AttentionTracker _attention;
     private readonly OculomotorController _oculomotor;
     private readonly SalientCluster[] _clusters = new SalientCluster[MotionSaliencyAnalyzer.MaxClusters];
     private readonly FaceAnchor[] _faces = new FaceAnchor[FaceAnchorDetector.MaxFaces];
+    private readonly float[] _currRgb = new float[FrameGeometry.RgbFloatCount];
 
     private ImagePyramid _prevPyramid = new();
     private ImagePyramid _currPyramid = new();
@@ -44,10 +47,14 @@ internal sealed class EyeStream : IDisposable
         float sensitivity = 1.0f,
         bool idleLookEnabled = true,
         uint seed = 0x5EEDFACE,
-        float expressionStrength = 1.0f)
+        float expressionStrength = 1.0f,
+        EyeFaceModel? eyeFaceModel = null,
+        IOpenVrPoseSource? poseSource = null)
     {
         _openScreen = openScreen;
         _time = time;
+        _neuralFaceDetector = eyeFaceModel is not null ? new EyeFaceDetector(eyeFaceModel) : null;
+        _poseSource = poseSource;
         _attention = new AttentionTracker(sensitivity, idleLookEnabled, seed);
         _oculomotor = new OculomotorController(seed ^ 0x6B8B4567u, expressionStrength);
         long now = time.GetTimestamp();
@@ -89,12 +96,16 @@ internal sealed class EyeStream : IDisposable
             _disposed |= disposing;
             if (!_running)
             {
-                if (!disposing || _captureThread is null)
+                if (!disposing)
                 {
                     return;
                 }
 
-                _cancelCapture?.Invoke();
+                if (_captureThread is not null)
+                {
+                    _cancelCapture?.Invoke();
+                }
+
                 worker = _captureThread;
             }
             else
@@ -107,6 +118,10 @@ internal sealed class EyeStream : IDisposable
         }
 
         _ = worker?.Join(StopJoinTimeoutMs);
+        if (disposing)
+        {
+            _poseSource?.Dispose();
+        }
     }
 
     private void StartWorker()
@@ -165,7 +180,7 @@ internal sealed class EyeStream : IDisposable
         long now = _time.GetTimestamp();
         float dt = Math.Clamp((float)_time.GetElapsedTime(_lastCaptureAt, now).TotalSeconds, 0.01f, 0.5f);
         _lastCaptureAt = now;
-        CaptureStatus status = source.TryCapture(_currPyramid.Level0Writable, out CapturedFrameInfo info);
+        CaptureStatus status = CaptureFrame(source, out CapturedFrameInfo info);
         AttentionCommand command;
         switch (status)
         {
@@ -350,6 +365,11 @@ internal sealed class EyeStream : IDisposable
     private AttentionCommand ProcessCapturedFrame(CapturedFrameInfo info, float dt)
     {
         bool isStereo = _stereo.UpdateInPlace(_currPyramid.Level0Writable, info.SourceWidth, info.SourceHeight);
+        if (isStereo && _neuralFaceDetector is not null)
+        {
+            StereoLayoutDetector.ExpandRightHalfRgbInPlace(_currRgb);
+        }
+
         _currPyramid.UpdateFromLevel0();
 
         if (!_hasPrevFrame)
@@ -367,6 +387,7 @@ internal sealed class EyeStream : IDisposable
             gazeY = _gazeNormY;
         }
 
+        OpenVrPose vrPose = _poseSource?.Sample(info.SourceWidth, info.SourceHeight) ?? OpenVrPose.None;
         EgoMotionEstimate ego = EgoMotionEstimator.Estimate(_prevPyramid, _currPyramid);
         VisionFrameResult vision = _saliency.Analyze(
             _prevPyramid.Level0,
@@ -377,11 +398,20 @@ internal sealed class EyeStream : IDisposable
             gazeY,
             isStereo,
             _clusters);
-        int faceCount = ego.IsSceneCut ? 0 : _faceDetector.Detect(_currPyramid.Level1, _faces);
+        int faceCount = ego.IsSceneCut
+            ? 0
+            : _neuralFaceDetector is not null
+                ? _neuralFaceDetector.Detect(_currRgb, _faces)
+                : _legacyFaceDetector.Detect(_currPyramid.Level1, _faces);
 
         SwapPyramids();
-        return _attention.Update(info, vision, _clusters.AsSpan(0, vision.ClusterCount), _faces.AsSpan(0, faceCount), dt);
+        return _attention.Update(info, vision, _clusters.AsSpan(0, vision.ClusterCount), _faces.AsSpan(0, faceCount), vrPose, dt);
     }
+
+    private CaptureStatus CaptureFrame(IScreenFrameSource source, out CapturedFrameInfo info) =>
+        _neuralFaceDetector is not null
+            ? source.TryCapture(_currPyramid.Level0Writable, _currRgb, out info)
+            : source.TryCapture(_currPyramid.Level0Writable, out info);
 
     private void SwapPyramids() => (_prevPyramid, _currPyramid) = (_currPyramid, _prevPyramid);
 }

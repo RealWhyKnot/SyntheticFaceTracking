@@ -44,6 +44,8 @@
     <EmbeddedResource Include="$(PkgNAudio_Core)\lib\net9.0\NAudio.Core.dll" LogicalName="NAudio.Core.dll" Visible="false" />
     <EmbeddedResource Include="$(PkgNAudio_Wasapi)\lib\net9.0\NAudio.Wasapi.dll" LogicalName="NAudio.Wasapi.dll" Visible="false" />
     <EmbeddedResource Include="Models\base.sftm" LogicalName="base.sftm" />
+    <EmbeddedResource Include="Models\voice_emotion.sftm" LogicalName="voice_emotion.sftm" />
+    <EmbeddedResource Include="Models\eye_face.sfed" LogicalName="eye_face.sfed" />
     <EmbeddedResource Include="..\..\.github\assets\icon.png" LogicalName="icon.png" />
     <None Update="module.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

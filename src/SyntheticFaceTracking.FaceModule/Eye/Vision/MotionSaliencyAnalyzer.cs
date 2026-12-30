@@ -323,7 +323,7 @@ internal sealed class MotionSaliencyAnalyzer
     {
         float bestScore = 0.0f;
         float bestX = 0.0f;
-        float bestY = 0.05f;
+        float bestY = -0.03f;
 
         for (int row = 1; row < FrameGeometry.GridRows - 2; row++)
         {
@@ -372,9 +372,9 @@ internal sealed class MotionSaliencyAnalyzer
             for (int col = 0; col < FrameGeometry.GridColumns; col++)
             {
                 float nx = ((col + 0.5f) / FrameGeometry.GridColumns * 2.0f) - 1.0f;
-                float socialY = ny - 0.10f;
-                float gaussian = MathF.Exp(-(nx * nx / 0.90f) - (socialY * socialY / 0.65f));
-                float weight = 0.35f + (0.65f * gaussian);
+                float socialY = ny - 0.02f;
+                float gaussian = MathF.Exp(-(nx * nx / 0.58f) - (socialY * socialY / 0.44f));
+                float weight = 0.22f + (0.78f * gaussian);
 
                 if (col <= 2 && row >= FrameGeometry.GridRows - 2)
                 {
@@ -382,15 +382,15 @@ internal sealed class MotionSaliencyAnalyzer
                 }
                 else if (row == 0 && (col <= 2 || col >= FrameGeometry.GridColumns - 3))
                 {
-                    weight *= 0.28f;
+                    weight *= 0.22f;
                 }
-                else if (row == FrameGeometry.GridRows - 1)
+                else if (row >= FrameGeometry.GridRows - 2)
                 {
-                    weight *= 0.42f;
+                    weight *= 0.28f;
                 }
                 else if (col is 0 or FrameGeometry.GridColumns - 1)
                 {
-                    weight *= 0.55f;
+                    weight *= 0.45f;
                 }
 
                 prior[(row * FrameGeometry.GridColumns) + col] = weight;

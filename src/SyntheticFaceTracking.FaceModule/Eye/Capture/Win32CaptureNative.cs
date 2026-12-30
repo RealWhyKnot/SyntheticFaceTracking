@@ -4,25 +4,20 @@ namespace SyntheticFaceTracking.FaceModule.Eye.Capture;
 
 internal static unsafe partial class Win32CaptureNative
 {
-    public const int GwHwndPrev = 3;
-    public const int GwlExStyle = -20;
-    public const int WsExLayered = 0x00080000;
-    public const int WsExTransparent = 0x00000020;
-    public const int WsExToolWindow = 0x00000080;
-    public const uint LwaAlpha = 0x00000002;
     public const uint DwmaCloaked = 14;
     public const uint DwmaExtendedFrameBounds = 9;
     public const nint DpiAwarenessContextPerMonitorAwareV2 = -4;
-    public const uint CursorShowing = 0x00000001;
-    public const uint MonitorDefaultToNearest = 2;
     public const uint PwRenderFullContent = 0x00000002;
     public const uint Srccopy = 0x00CC0020;
     public const int ColorOnColor = 3;
     public const uint DibRgbColors = 0;
 
+    public const int RoInitMultithreaded = 1;
+    public const int RpcEChangedMode = unchecked((int)0x80010106);
+    public const int DirectXPixelFormatB8G8R8A8UIntNormalized = 87;
+
     public const uint D3d11CreateDeviceBgraSupport = 0x20;
     public const uint D3d11SdkVersion = 7;
-    public const int D3dDriverTypeUnknown = 0;
     public const int D3dDriverTypeHardware = 1;
     public const uint DxgiFormatB8G8R8A8Unorm = 87;
     public const uint D3d11UsageDefault = 0;
@@ -33,15 +28,18 @@ internal static unsafe partial class Win32CaptureNative
     public const uint D3d11VpivDimensionTexture2D = 1;
     public const uint D3d11VpovDimensionTexture2D = 1;
 
-    public const int DxgiErrorWaitTimeout = unchecked((int)0x887A0027);
-    public const int DxgiErrorAccessLost = unchecked((int)0x887A0026);
-    public const int DxgiErrorNotFound = unchecked((int)0x887A0002);
-
-    public static readonly Guid IidDxgiFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
-    public static readonly Guid IidDxgiOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
+    public static readonly Guid IidDxgiDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     public static readonly Guid IidD3d11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     public static readonly Guid IidD3d11VideoDevice = new("10EC4D5B-975A-4689-B9E4-D0AAC30FE333");
     public static readonly Guid IidD3d11VideoContext = new("61F21C45-3C0E-4a74-9CEA-67100D9AD5E4");
+    public static readonly Guid IidDirect3DDevice = new("a37624ab-8d5f-4650-9d3e-9eae3d9bc670");
+    public static readonly Guid IidDirect3DDxgiInterfaceAccess = new("a9b3d012-3df2-4ee3-b8d1-8695f457d3c1");
+    public static readonly Guid IidGraphicsCaptureItemInterop = new("3628e81b-3cac-4c60-b7f4-23ce0e0c3356");
+    public static readonly Guid IidGraphicsCaptureItem = new("79c3f95b-31f7-4ec2-a464-632ef5d30760");
+    public static readonly Guid IidDirect3D11CaptureFramePoolStatics2 = new("589b103f-6bbc-5df5-a991-02e28b3b66d5");
+    public static readonly Guid IidGraphicsCaptureSession2 = new("2c39ae40-7d2e-5044-804e-8b6799d4cf9e");
+    public static readonly Guid IidGraphicsCaptureSession3 = new("f2cdd966-22ae-5ea1-9596-3a289344c3be");
+    public static readonly Guid IidClosable = new("30d5a829-7fa4-4026-83bb-d75bae4ea99e");
 
     [StructLayout(LayoutKind.Sequential)]
     public struct Point
@@ -51,12 +49,17 @@ internal static unsafe partial class Win32CaptureNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct CursorInfo
+    public struct SizeInt32
     {
-        public int Size;
-        public uint Flags;
-        public nint Cursor;
-        public Point ScreenPos;
+        public int Width;
+        public int Height;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    public struct HstringHeader
+    {
+        [FieldOffset(0)]
+        public nint Reserved;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -80,36 +83,6 @@ internal static unsafe partial class Win32CaptureNative
     {
         public BitmapInfoHeader Header;
         public uint Colors;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct DxgiOutputDesc
-    {
-        public fixed char DeviceName[32];
-        public ScreenRect DesktopCoordinates;
-        public int AttachedToDesktop;
-        public int Rotation;
-        public nint Monitor;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct DxgiOutduplPointerPosition
-    {
-        public Point Position;
-        public int Visible;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct DxgiOutduplFrameInfo
-    {
-        public long LastPresentTime;
-        public long LastMouseUpdateTime;
-        public uint AccumulatedFrames;
-        public int RectsCoalesced;
-        public int ProtectedContentMaskedOut;
-        public DxgiOutduplPointerPosition PointerPosition;
-        public uint TotalMetadataBufferSize;
-        public uint PointerShapeBufferSize;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -205,19 +178,6 @@ internal static unsafe partial class Win32CaptureNative
     public static partial nint GetForegroundWindow();
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("user32.dll")]
-    public static partial nint GetWindow(nint hwnd, int command);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongW")]
-    public static partial int GetWindowLong(nint hwnd, int index);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool GetLayeredWindowAttributes(nint hwnd, out uint colorKey, out byte alpha, out uint flags);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")]
     public static partial int GetClassName(nint hwnd, char* buffer, int maxCount);
 
@@ -242,16 +202,7 @@ internal static unsafe partial class Win32CaptureNative
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool GetCursorInfo(ref CursorInfo info);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("user32.dll")]
     public static partial nint SetThreadDpiAwarenessContext(nint dpiContext);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("user32.dll")]
-    public static partial nint MonitorFromWindow(nint hwnd, uint flags);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll")]
@@ -327,10 +278,6 @@ internal static unsafe partial class Win32CaptureNative
         uint offset);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("dxgi.dll")]
-    public static partial int CreateDXGIFactory1(in Guid riid, out nint factory);
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("d3d11.dll")]
     public static partial int D3D11CreateDevice(
         nint adapter,
@@ -343,4 +290,28 @@ internal static unsafe partial class Win32CaptureNative
         out nint device,
         out uint featureLevel,
         out nint context);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("d3d11.dll")]
+    public static partial int CreateDirect3D11DeviceFromDXGIDevice(nint dxgiDevice, out nint graphicsDevice);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("combase.dll")]
+    public static partial int RoInitialize(int initType);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("combase.dll")]
+    public static partial void RoUninitialize();
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("combase.dll")]
+    public static partial int WindowsCreateStringReference(
+        char* sourceString,
+        uint length,
+        out HstringHeader hstringHeader,
+        out nint hstring);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("combase.dll")]
+    public static partial int RoGetActivationFactory(nint activatableClassId, in Guid iid, out nint factory);
 }
