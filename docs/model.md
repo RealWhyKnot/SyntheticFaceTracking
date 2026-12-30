@@ -1,20 +1,22 @@
-# Speech model
+# Models and accuracy
 
-Everyone gets the same [base model](../src/SyntheticFaceTracking.FaceModule/Models/base.sftm). We trained it on the English half of [BEAT v0.2.1](https://huggingface.co/datasets/haiyangliu0/BEAT/tree/604f5eca9d8dc2e1b8c3ed21045f9e24a7b6d3ff/beat_english_v0.2.1) and distilled teacher predictions across 251 extra voices from LibriSpeech `train-clean-100`. You don't have to record yourself or calibrate a headset. Everything runs locally on your CPU in about 0.34 ms per 20 ms audio chunk without steady-state heap allocations, and the module doesn't train while you play.
+The DLL comes with 3 built-in neural models: a speech-to-mouth model (`base.sftm`, 9.48 MiB), a voice emotion model (`voice_emotion.sftm`, 2.24 MiB) and a 128 x 72 face detector for eye tracking (`eye_face.sfed`, 77.8 KiB). There is no voice enrollment or headset calibration. Everything is done on your CPU, and nothing is training in the background while you play.
 
-Your voice tells the model plenty about jaw opening, lip rounding, and closed-lip consonants like `p`, `b`, and `m`. Silent grins, tongue movements, and sideways glances sound the same as resting your face. Someone else talking loud enough for your mic to hear can still move your avatar's mouth. We've only tested the model on English speech so far.
+Your voice tells the module a lot about jaw opening, lip rounding, closed-lip sounds like `p`, `b`, and `m`, and emotional tone across eight voice states. Silent grins, tongue movement, and sideways glances sound the same as resting your face. Someone talking loud enough for your mic to pick up can still move your avatar's mouth. So far we've only tested English speech.
 
-## How it works
+## How the pipeline works
 
-The module takes 16 kHz mono mic audio, turns it into 40 log-mel bands with a 2-second causal mean tracker and frame deltas, and runs two small causal networks packed into one SFTM v3 file (9.48 MiB). One network has three 320-unit GRU layers and the other has three 384-unit GRU layers, each behind a five-step causal convolution. The mel math runs once per 20 ms chunk, both networks step forward, and their raw 32-channel outputs get averaged 50 times a second.
+The mouth tracker receives 16kHz mono mic audio in 20ms chunks. It converts the audio to 40 log-mel bands with a 2s causal mean tracker and frame deltas. These features are processed through two small causal GRU networks in `base.sftm` (one with 3x320 units and the other 3x384 units, both preceded by 5 frame causal convolution). The 32 raw mouth outputs from these networks are averaged 50 times per second. During training, GRU hidden state is passed between adjacent chunks. We add in band-limited denoiser residual noise to keep long sessions consistent and have a clean mouth close on pauses.
 
-During training, target frames trail speech by 80 ms. At runtime, an 8 ms follow smoother tracks moving speech and a 120 ms release relaxes the mouth after 300 ms of quiet. Whatever lag you notice in VRChat also includes WASAPI buffering and VRCFaceTracking itself. Earlier builds smoothed at 15 ms, and we also tested adaptive velocity smoothing and an energy gate on held-out speakers. Fixed 8 ms tracking beat both the 15 ms and adaptive smoothers on clean and noisy clips without adding extra jitter. Even a gentle `-50 dBFS` energy gate knocked clean correlation down by `0.039` and quiet `-38 dBFS` speech down by `0.084` without stopping a second voice, so we rely on the model's noise training instead.
+The mouth shapes are lagging the sound by 80 ms for training. For runtime there is an 8 ms follow smoother and a 120 ms release to relax the mouth after 300 ms of silence. The additional delay that you might experience in VRChat is coming from the WASAPI buffer and VRCFaceTracking itself.
 
-Eye tracking runs separately on its own thread. It grabs the game window at up to 30 Hz through DXGI without a stale double-buffer frame, drops to 12 Hz GDI capture when another window covers the game, refines face anchors below the pixel grid, and ignores flat screen flashes so they don't look like camera cuts. When mouth and eye tracking are both on, speech and smiles also move the brows and eyelids.
+The voice emotion model (`voice_emotion.sftm`) also reads the same 20 ms blocks of audio on the side, using two 192-unit two-layer GRU models with 5- and 7-frame convolutions to score eight vocal states (`neutral`, `happy`, `angry`, `sad`, `contempt`, `surprise`, `fear` and `disgust`) and arousal. A runtime gate keeps everyday neutral speech calm. If your voice has strong emotion, these scores control brow movement, eye squint and widening, pupil size, and light cheek or mouth expressions.
 
-## Test results
+Eye tracking happens on a separate thread and only captures the VRChat or SteamVR VR View window using Windows Graphics Capture with cursor capture turned off. If WGC doesn't work (or isn't supported by your version of Windows), it'll try to use `PrintWindow` for that window instead. It crops the captured frame to the client rectangle and downsamples it to 128 × 72 on the GPU, so the rest of your desktop, other windows, and mouse aren't captured. `eye_face.sfed` finds faces of people and avatars in ~1.1 ms on the CPU. If SteamVR is already running, OpenVR headset rotation speed and controller positions are used to smooth gaze when slowly moving your head, blink naturally when quickly moving your head, and keep your own hands from stealing gaze focus.
 
-English BEAT has 1,945 paired clips across 30 speakers. Our split keeps 22 speakers for training, 4 development speakers (`beat-5`, `beat-7`, `beat-11`, `beat-20`) for picking settings and checkpoints, and 4 untouched test speakers (`beat-4`, `beat-12`, `beat-21`, `beat-28`) that stay out of training, teacher fitting, and model selection. The shipped `base.sftm` trains on the 26 non-test speakers plus LibriSpeech `train-clean-100` pseudo-labels, so all four test speakers stay unseen from start to finish.
+## Mouth tracking benchmarks
+
+English BEAT v0.2.1 contains 1,945 clips across 30 speakers. Four speakers (`beat-4`, `beat-12`, `beat-21`, and `beat-28`) stay completely held out from training, teacher fitting, and checkpoint selection. The bundled `base.sftm` trains on the remaining 26 BEAT speakers along with teacher pseudo-labels over 251 LibriSpeech `train-clean-100` speakers.
 
 Below are the numbers for the exported 16-bit weights across all 318 untouched test clips (`1,894,102` usable frames), along with 95% confidence intervals from 1,000 clip bootstrap resamples.
 
@@ -23,63 +25,65 @@ Below are the numbers for the exported 16-bit weights across all 318 untouched t
 | Untouched test clips (4 speakers) | 318 | |
 | Usable frames | 1,894,102 | |
 | Channels enabled in the module | 26 of 32 | |
-| Raw mean correlation (26 enabled) | 0.479 | 0.462 to 0.494 |
-| Raw concordance agreement (26 enabled) | 0.367 | 0.350 to 0.383 |
-| Raw reach ratio (26 enabled) | 0.751 | 0.728 to 0.772 |
-| Raw mean correlation (all 32) | 0.409 | 0.393 to 0.424 |
-| Raw jaw open correlation | 0.654 | 0.624 to 0.684 |
-| Raw lip funnel correlation | 0.601 | |
-| Raw lower lip depress correlation (L / R) | 0.602 / 0.592 | |
-| Raw lip pucker correlation | 0.553 | 0.522 to 0.583 |
-| Raw mouth close correlation | 0.407 | 0.382 to 0.435 |
-| Runtime-shaped + 8 ms follow (26 enabled) | 0.467 corr, 0.297 agree, 1.92 reach | 0.451 to 0.482 corr |
+| Raw mean correlation (26 enabled) | 0.471 | 0.453 to 0.486 |
+| Raw concordance agreement (26 enabled) | 0.350 | 0.332 to 0.369 |
+| Raw reach ratio (26 enabled) | 0.656 | 0.632 to 0.678 |
+| Raw mean correlation (all 32) | 0.405 | 0.389 to 0.419 |
+| Raw jaw open correlation | 0.655 | 0.626 to 0.686 |
+| Raw lip funnel correlation | 0.598 | 0.574 to 0.616 |
+| Raw lower lip depress correlation (L / R) | 0.597 / 0.588 | |
+| Raw lip pucker correlation | 0.545 | 0.514 to 0.574 |
+| Raw mouth close correlation | 0.432 | 0.405 to 0.460 |
+| Runtime-shaped + 8 ms follow (26 enabled) | 0.454 corr, 0.324 agree, 1.49 reach | 0.437 to 0.470 corr |
+| 12-min continuous streaming max drift | 0.0068 (0.0026 mean frame diff) | |
+| Post-speech silence / `-58 dBFS` bandpass residual | 0.0010 / 0.0001 max raw | |
 
-You can check how those numbers are computed in [tools/train.py](../tools/train.py). Each clip gets time-aligned and rest-pose subtracted first, then correlation and concordance are weighted by valid frame count, skipping channels whose clip standard deviation sits at `0.005` or below. All channels carry equal weight in the average. Across the full test set, 16-bit exported weights stay within `0.00019` max (`0.000002` mean) of 32-bit floats.
+These values all come from [tools/train.py](../tools/train.py), with time-alignment, rest-pose subtraction, and weighting by valid frame count for each clip, skipping any channel with a clip standard deviation of `0.005` or lower. The exported 16-bit weights for sampled test clips are within `0.00014` max (`0.000003` mean) of full 32-bit floats.
 
-Any channel under `0.20` test correlation stays turned off: `jawLeft` (`0.090`), `jawRight` (`0.069`), `mouthLeft` (`0.039`), `mouthRight` (`0.045`), `mouthFrownLeft` (`0.199`), and `mouthFrownRight` (`0.182`). Left and right sides stay matched on every disabled pair.
+Any channel that scores below `0.20` correlation on the test set is turned off, and left/right pairs are always switched together. That disables `jawLeft` (`0.112`), `jawRight` (`0.086`), `mouthLeft` (`0.057`), `mouthRight` (`0.087`), `mouthFrownLeft` (`0.192`), and `mouthFrownRight` (`0.181`).
 
-Raw outputs match BEAT's studio amplitude closely (`0.751` reach). Before values reach VRCFaceTracking, `ExpressionShaper` stretches active mouth movement up to `1.92` reach so talking reads clearly on avatars and pushes `mouthClose` past `jawOpen` on `p`, `b`, and `m` closures (`1.51` close-to-jaw ratio on bilabials vs `0.42` on vowels against BEAT TextGrids).
+## Voice emotion benchmarks
 
-During training, clips get mixed with mic EQ, short room reverb, soft compression, background voices, clicks, colored noise (white, pink, brown), and 50/60 Hz hum with and without harmonics. On synthetic silence, white, pink, and brown noise (`-65` to `-35 dBFS`), and 60 Hz hum, shaped output peaks at `0.012` or lower across enabled channels (`0.047` on `-35 dBFS` clicks). These numbers only measure mouth tracking from audio and say nothing about eye motion or how a specific avatar looks in front of a mirror.
+The model `voice_emotion.sftm` was trained on 22 speakers from BEAT covering all 8 emotions and on MELD (`9,682` clips from 260 conversational speakers covering 7 emotions). Model checkpoints were chosen based on 4 dev speakers from BEAT and the dev split from MELD. On the 318 untouched test clips from 4 unseen speakers in BEAT, the raw predictions for the 8-class model get a macro-F1 score of `0.546` and a balanced accuracy of `61.6%` (weighted accuracy of `62.6%`). The F1 scores for the individual emotions are `0.746` neutral, `0.649` contempt, `0.622` angry, `0.578` surprise, `0.474` disgust, `0.458` sad, `0.444` happy, and `0.400` fear.
 
-## Train from BEAT
+Once the gate is applied, the average expressive strength of neutral test clips is `0.055` (90th percentile of `0.136`), and correct top-1 emotion is selected for expressive test clips in `58.8%` of clips in the 7 non-neutral classes. Mean drift of probability in a 12 minute continuous streaming test is `0.017` or less. Silence and `-58 dBFS` bandpass denoiser noise remain neutral at above `98.8%` with `0.000` gated output.
 
-Install [uv](https://docs.astral.sh/uv/) and Python 3.12. The first two commands set up the locked environment and grab about 24 GB of audio, blendshape JSON, and SHA-256-verified TextGrid phone files. Once converted, the clips take roughly 6.4 GB on disk. Re-running the script verifies hashes and skips anything already downloaded.
+## Eye face detector benchmarks
+
+The table below shows exported 16-bit results at the default `0.50` score threshold on held-out 16:9 anime and human test sets, 500 person-free ADE20K rooms, and synthetic VR distractors:
+
+| Measure | Result |
+| --- | ---: |
+| Anime faces (`>= 16 px` height) recall | 83.4% |
+| Anime faces (`>= 12 px` height) recall | 79.1% |
+| Anime face precision / eye-line error | 93.0% / 1.28 px |
+| Human faces (with & without masks) recall / precision | 91.4% / 99.4% |
+| Empty ADE20K rooms false-positive rate | 2.60% (1.80% at 0.55) |
+| Synthetic VR distractor false-positive rate | 1.60% (0.80% at 0.55) |
+| CPU time / steady-state heap allocations | ~1.1 ms / 0 bytes |
+
+## Training and custom weights
+
+Install [uv](https://docs.astral.sh/uv/) and Python 3.12, sync the locked environment, and fetch BEAT before running the trainers:
 
 ```powershell
 uv sync --locked
 uv run --frozen python tools/fetch_beat.py --textgrids
 uv run --frozen python tools/train.py --hidden 384 --layers 3 --delay-ms 80
+uv run --frozen python tools/train_eye.py --steps 12000
+uv run --frozen python tools/train_emotion.py --steps 8000 --members 2
 ```
 
-Pass `--limit 1` if you just want to test downloading a single clip. Grab the full set before training so all speaker splits are there. Training picks CUDA automatically when present, or you can pass `--device cpu`.
-
-If you want to bundle two to four checkpoints into one SFTM v3 ensemble, run `tools/export.py`:
-
-```powershell
-uv run --frozen python tools/export.py data/models/member1.pt data/models/member2.pt --out data/models/base.sftm
-```
-
-Training puts `base.pt` (checkpoint), `base.sftm` (module weights), and `base.reference` (up to 20 seconds of test audio and quantized outputs) under `data\models`. Leave that audio clip and the BEAT dataset out of any release archive.
-
-## Try a different model
-
-Close VRCFaceTracking first, then drop a compatible SFTM v2 single-model or SFTM v3 ensemble file at `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking\model.sftm` (make the folder if it isn't there) and start VRCFaceTracking again. If the file can't be read or doesn't match, you'll see a warning in the log and the module will load its built-in weights instead. Delete the override and restart whenever you want to go back.
+If you want to try out custom weights without having to rebuild the DLL, just quit out of VRCFaceTracking first, and then you can copy a compatible SFTM v2 or v3 file to `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking\model.sftm` (for mouth) or `voice_emotion.sftm` (for emotion), and then delete it and restart VRCFaceTracking when you want to revert back to the built-in weights.
 
 ## Optional session recorder
 
-The recorder is a separate Windows program for collecting paired Virtual Desktop face data and microphone audio. The BEAT trainer ignores these sessions. Only record when everyone within earshot agrees.
+The recorder is a separate Windows program for collecting paired Virtual Desktop face data and microphone audio. BEAT training ignores these sessions. Only record when everyone within earshot agrees.
 
-Enable **Forward tracking data to PC** in Virtual Desktop. From the repository root, list mics and check the connection before starting a session.
+Enable **Forward tracking data to PC** in Virtual Desktop, then list devices and test the link from the repo root:
 
 ```powershell
 .\run_recorder.ps1 -ListDevices
 .\run_recorder.ps1 -Probe
 .\run_recorder.ps1 -Device "Virtual Desktop"
 ```
-
-Replace the device name with yours or omit `-Device` to use the default. Press Ctrl+C to stop. If you used `-Hidden`, run `.\run_recorder.ps1 -Stop` with the same `-DataDir` you used to start it.
-
-Look in `data\sessions` for each session's `audio.wav`, `frames.bin`, `audio_sync.bin` and `session.json`. Run `uv run --frozen python tools/inspect_session.py` to check timing and data quality.
-
-[Dataset credits and licenses](credits.md) · [Privacy](privacy.md) · [Back to setup](../README.md)
