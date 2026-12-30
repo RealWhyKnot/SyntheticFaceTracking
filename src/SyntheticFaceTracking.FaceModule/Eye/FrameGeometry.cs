@@ -5,6 +5,10 @@ internal static class FrameGeometry
     public const int Width = 128;
     public const int Height = 72;
     public const int PixelCount = Width * Height;
+    public const int RgbFloatCount = PixelCount * 3;
+    public const int EyeGridStride = 4;
+    public const int EyeGridWidth = Width / EyeGridStride;
+    public const int EyeGridHeight = Height / EyeGridStride;
 
     public const int HalfWidth = Width / 2;
     public const int HalfHeight = Height / 2;

@@ -35,7 +35,10 @@ __pycache__/
 *.safetensors
 *.reference
 *.sftm
+*.sfed
 !src/SyntheticFaceTracking.FaceModule/Models/base.sftm
+!src/SyntheticFaceTracking.FaceModule/Models/eye_face.sfed
+!src/SyntheticFaceTracking.FaceModule/Models/voice_emotion.sftm
 session.json
 settings.json
 STOP.txt
