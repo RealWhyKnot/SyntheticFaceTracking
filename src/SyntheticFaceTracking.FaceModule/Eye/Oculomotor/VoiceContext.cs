@@ -7,4 +7,5 @@ internal readonly record struct VoiceContext(
     float SpeechEnergy,
     float SmileLeft,
     float SmileRight,
-    float Effort = 0.0f);
+    float Effort = 0.0f,
+    VoiceEmotionState Emotion = default);

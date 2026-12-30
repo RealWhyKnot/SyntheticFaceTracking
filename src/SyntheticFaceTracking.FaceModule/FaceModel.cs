@@ -30,7 +30,9 @@ internal sealed class FaceModel
 
     public IReadOnlyList<FaceModelMember> Members { get; }
 
-    public static FaceModel Load(Stream stream)
+    public static FaceModel Load(Stream stream) => new(LoadMembers(stream));
+
+    internal static FaceModelMember[] LoadMembers(Stream stream)
     {
         byte[] prefix = new byte[12];
         stream.ReadExactly(prefix);
@@ -43,13 +45,13 @@ internal sealed class FaceModel
         int third = BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(8));
         return version switch
         {
-            SingleVersion => new FaceModel([LoadMemberBody(stream, third)]),
-            EnsembleVersion => LoadEnsemble(stream, third),
+            SingleVersion => [LoadMemberBody(stream, third)],
+            EnsembleVersion => LoadEnsembleMembers(stream, third),
             _ => throw new InvalidDataException("not a Synthetic Face Tracking model this version can read"),
         };
     }
 
-    private static FaceModel LoadEnsemble(Stream stream, int memberCount)
+    private static FaceModelMember[] LoadEnsembleMembers(Stream stream, int memberCount)
     {
         if (memberCount is < 1 or > MaxEnsembleMembers)
         {
@@ -87,7 +89,7 @@ internal sealed class FaceModel
         }
 
         return stream.ReadByte() < 0
-            ? new FaceModel(members)
+            ? members
             : throw new InvalidDataException("the model file is longer than its header says");
     }
 

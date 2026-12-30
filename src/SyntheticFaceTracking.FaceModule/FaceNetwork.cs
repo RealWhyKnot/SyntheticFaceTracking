@@ -13,9 +13,15 @@ internal sealed class FaceNetwork
     private readonly float[]? _scratch;
 
     public FaceNetwork(FaceModel model)
+        : this(model.Members)
     {
-        Outputs = model.Header.Outputs;
-        _runners = [.. model.Members.Select(member => new MemberRunner(member))];
+    }
+
+    public FaceNetwork(IReadOnlyList<FaceModelMember> members)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(members.Count, nameof(members));
+        Outputs = members[0].Header.Outputs;
+        _runners = [.. members.Select(member => new MemberRunner(member))];
         if (_runners.Length > 1)
         {
             _scratch = new float[Outputs];
@@ -30,6 +36,14 @@ internal sealed class FaceNetwork
         foreach (MemberRunner runner in _runners)
         {
             runner.Reset();
+        }
+    }
+
+    public void DecayHiddenState(float factor)
+    {
+        foreach (MemberRunner runner in _runners)
+        {
+            runner.DecayState(factor);
         }
     }
 
@@ -94,6 +108,14 @@ internal sealed class FaceNetwork
             foreach (GruLayer layer in _layers)
             {
                 layer.Reset();
+            }
+        }
+
+        public void DecayState(float factor)
+        {
+            foreach (GruLayer layer in _layers)
+            {
+                layer.DecayState(factor);
             }
         }
 

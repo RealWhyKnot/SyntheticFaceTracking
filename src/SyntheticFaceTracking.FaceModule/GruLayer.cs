@@ -26,6 +26,14 @@ internal sealed class GruLayer
 
     public void Reset() => Array.Clear(_state);
 
+    public void DecayState(float factor)
+    {
+        for (int index = 0; index < _state.Length; index++)
+        {
+            _state[index] *= factor;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Step(ReadOnlySpan<float> input)
     {

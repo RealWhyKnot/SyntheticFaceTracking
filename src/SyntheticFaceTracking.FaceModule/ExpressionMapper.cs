@@ -115,7 +115,10 @@ internal sealed class ExpressionMapper
         _pressRightChannel = Find(index, "mouthPressRight");
     }
 
-    public void Write(ReadOnlySpan<float> channels, UnifiedExpressionShape[] shapes)
+    public void Write(ReadOnlySpan<float> channels, UnifiedExpressionShape[] shapes) =>
+        Write(channels, shapes, VoiceEmotionState.Calm);
+
+    public void Write(ReadOnlySpan<float> channels, UnifiedExpressionShape[] shapes, VoiceEmotionState emotion)
     {
         foreach ((int channel, int shape) in _direct)
         {
@@ -126,25 +129,68 @@ internal sealed class ExpressionMapper
         {
             shapes[shape].Weight = 0.0f;
         }
+
+        if (emotion.ExpressiveStrength >= 0.002f)
+        {
+            ApplyEmotionTints(shapes, in emotion);
+        }
     }
 
-    public VoiceContext ExtractVoiceContext(ReadOnlySpan<float> channels)
+    public VoiceContext ExtractVoiceContext(ReadOnlySpan<float> channels) =>
+        ExtractVoiceContext(channels, VoiceEmotionState.Calm);
+
+    public VoiceContext ExtractVoiceContext(ReadOnlySpan<float> channels, VoiceEmotionState emotion)
     {
-        float jaw = channels[_jawOpenChannel];
-        float lowerDown = (channels[_mouthLowerDownLeftChannel] + channels[_mouthLowerDownRightChannel]) * 0.5f;
-        float upperUp = (channels[_mouthUpperUpLeftChannel] + channels[_mouthUpperUpRightChannel]) * 0.5f;
-        float funnel = channels[_mouthFunnelChannel];
-        float speech = Math.Clamp(Math.Max(jaw * 1.25f, (jaw * 0.55f) + (lowerDown * 0.42f) + (funnel * 0.36f) + (upperUp * 0.28f)), 0.0f, 1.0f);
+        float jaw = Math.Max(0.0f, channels[_jawOpenChannel] - 0.04f);
+        float lowerDown = Math.Max(0.0f, ((channels[_mouthLowerDownLeftChannel] + channels[_mouthLowerDownRightChannel]) * 0.5f) - 0.04f);
+        float upperUp = Math.Max(0.0f, ((channels[_mouthUpperUpLeftChannel] + channels[_mouthUpperUpRightChannel]) * 0.5f) - 0.04f);
+        float funnel = Math.Max(0.0f, channels[_mouthFunnelChannel] - 0.05f);
+        float speech = Math.Clamp(Math.Max(jaw * 1.25f, (jaw * 0.58f) + (lowerDown * 0.42f) + (funnel * 0.30f) + (upperUp * 0.24f)), 0.0f, 1.0f);
 
-        float smileL = Math.Clamp((channels[_smileLeftChannel] * 0.78f) + (channels[_cheekSquintLeftChannel] * 0.42f), 0.0f, 1.0f);
-        float smileR = Math.Clamp((channels[_smileRightChannel] * 0.78f) + (channels[_cheekSquintRightChannel] * 0.42f), 0.0f, 1.0f);
+        float smileL = Math.Clamp((channels[_smileLeftChannel] * 0.78f) + (channels[_cheekSquintLeftChannel] * 0.38f), 0.0f, 1.0f);
+        float smileR = Math.Clamp((channels[_smileRightChannel] * 0.78f) + (channels[_cheekSquintRightChannel] * 0.38f), 0.0f, 1.0f);
 
-        float frown = (channels[_frownLeftChannel] + channels[_frownRightChannel]) * 0.5f;
-        float sneer = (channels[_sneerLeftChannel] + channels[_sneerRightChannel]) * 0.5f;
-        float press = (channels[_pressLeftChannel] + channels[_pressRightChannel]) * 0.5f;
-        float effort = Math.Clamp((frown * 0.90f) + (sneer * 0.85f) + (press * 0.55f), 0.0f, 1.0f);
+        float frown = Math.Max(0.0f, ((channels[_frownLeftChannel] + channels[_frownRightChannel]) * 0.5f) - 0.06f);
+        float sneer = Math.Max(0.0f, ((channels[_sneerLeftChannel] + channels[_sneerRightChannel]) * 0.5f) - 0.08f);
+        float press = Math.Max(0.0f, ((channels[_pressLeftChannel] + channels[_pressRightChannel]) * 0.5f) - 0.08f);
+        float effort = Math.Clamp((frown * 0.85f) + (sneer * 0.70f) + (press * 0.45f), 0.0f, 1.0f);
 
-        return new VoiceContext(speech, smileL, smileR, effort);
+        return new VoiceContext(speech, smileL, smileR, effort, emotion);
+    }
+
+    private static void ApplyEmotionTints(UnifiedExpressionShape[] shapes, in VoiceEmotionState emo)
+    {
+        float jawOpen = shapes[(int)UnifiedExpressions.JawOpen].Weight;
+        float speechRoom = 1.0f - Math.Clamp(jawOpen * 0.50f, 0.0f, 0.50f);
+
+        AddTint(shapes, UnifiedExpressions.CheekSquintLeft, (emo.Happy * 0.26f) + (emo.Disgust * 0.14f));
+        AddTint(shapes, UnifiedExpressions.CheekSquintRight, (emo.Happy * 0.26f) + (emo.Disgust * 0.14f));
+        AddTint(shapes, UnifiedExpressions.MouthCornerPullLeft, emo.Happy * 0.20f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthCornerPullRight, ((emo.Happy * 0.20f) + (emo.Contempt * 0.18f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthDimpleLeft, emo.Happy * 0.10f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthDimpleRight, ((emo.Happy * 0.10f) + (emo.Contempt * 0.16f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthFrownLeft, ((emo.Sad * 0.24f) + (emo.Fear * 0.10f) + (emo.Contempt * 0.08f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthFrownRight, ((emo.Sad * 0.24f) + (emo.Fear * 0.10f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.NoseSneerLeft, (emo.Disgust * 0.34f) + (emo.Angry * 0.10f));
+        AddTint(shapes, UnifiedExpressions.NoseSneerRight, (emo.Disgust * 0.34f) + (emo.Angry * 0.10f));
+        AddTint(shapes, UnifiedExpressions.MouthUpperUpLeft, ((emo.Disgust * 0.18f) + (emo.Angry * 0.12f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthUpperUpRight, ((emo.Disgust * 0.18f) + (emo.Angry * 0.12f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthPressLeft, emo.Angry * 0.14f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthPressRight, emo.Angry * 0.14f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthStretchLeft, emo.Fear * 0.18f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthStretchRight, emo.Fear * 0.18f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthRaiserLower, ((emo.Sad * 0.14f) + (emo.Angry * 0.10f)) * speechRoom);
+    }
+
+    private static void AddTint(UnifiedExpressionShape[] shapes, UnifiedExpressions expression, float delta)
+    {
+        if (delta <= 0.001f)
+        {
+            return;
+        }
+
+        int slot = (int)expression;
+        shapes[slot].Weight = Math.Clamp(shapes[slot].Weight + delta, 0.0f, 1.0f);
     }
 
     private static int Find(Dictionary<string, int> index, string channel) =>
