@@ -50,7 +50,7 @@ def _match_rms(audio: Tensor, target_rms: Tensor) -> Tensor:
 
 def apply_mic_eq(audio: Tensor, device: torch.device) -> Tensor:
     size, count = audio.shape
-    if size == 0:
+    if size == 0 or count == 0:
         return audio
     rms = audio.square().mean(dim=1, keepdim=True).sqrt().clamp_min(1e-5)
     padded = _bucket_size(size)
@@ -69,7 +69,7 @@ def apply_mic_eq(audio: Tensor, device: torch.device) -> Tensor:
 
 def apply_room_reverb(audio: Tensor, device: torch.device) -> Tensor:
     size, count = audio.shape
-    if size == 0:
+    if size == 0 or count == 0:
         return audio
     rms = audio.square().mean(dim=1, keepdim=True).sqrt().clamp_min(1e-5)
     padded = _bucket_size(size)
@@ -123,9 +123,9 @@ def _impulsive_clicks(size: int, count: int, device: torch.device) -> Tensor:
 
 
 def silent_room_audio(size: int, count: int, device: torch.device) -> Tensor:
-    if size == 0:
-        return torch.empty(0, count, device=device)
-    kind = torch.randint(0, 6, (size, 1), device=device)
+    if size == 0 or count == 0:
+        return torch.empty(size, count, device=device)
+    kind = torch.randint(0, 8, (size, 1), device=device)
     amp_db = torch.empty(size, 1, device=device).uniform_(-75.0, -30.0)
     amp = 10.0 ** (amp_db / 20.0)
     alpha = torch.where(
@@ -164,6 +164,21 @@ def silent_room_audio(size: int, count: int, device: torch.device) -> Tensor:
     click_idx = torch.nonzero(kind.squeeze(1) == 5, as_tuple=True)[0]
     if click_idx.numel() > 0:
         out[click_idx] = 0.70 * _impulsive_clicks(int(click_idx.numel()), count, device) + 0.30 * noise[click_idx]
+    bp_idx = torch.nonzero(kind.squeeze(1) == 6, as_tuple=True)[0]
+    if bp_idx.numel() > 0:
+        bp_n = int(bp_idx.numel())
+        bp_alpha = torch.empty(bp_n, 1, device=device).uniform_(0.0, 1.8)
+        out[bp_idx] = apply_mic_eq(coloured_noise(bp_n, count, bp_alpha, device), device)
+    flut_idx = torch.nonzero(kind.squeeze(1) == 7, as_tuple=True)[0]
+    if flut_idx.numel() > 0:
+        fl_n = int(flut_idx.numel())
+        fl_alpha = torch.empty(fl_n, 1, device=device).uniform_(0.2, 1.8)
+        base_res = apply_mic_eq(coloured_noise(fl_n, count, fl_alpha, device), device)
+        times = torch.arange(count, device=device, dtype=torch.float32)[None, :] / SAMPLE_RATE
+        rate = torch.empty(fl_n, 1, device=device).uniform_(1.5, 7.5)
+        phase = torch.rand(fl_n, 1, device=device) * (2.0 * math.pi)
+        env = 0.25 + 0.75 * (0.5 + 0.5 * torch.sin(2.0 * math.pi * rate * times + phase))
+        out[flut_idx] = base_res * env
     return out * amp
 
 
@@ -175,18 +190,19 @@ def augment_waveforms(
     mic_corrupt: bool = True,
 ) -> AugmentedWaveforms:
     size, count = audio.shape
-    if size == 0:
+    if size == 0 or count < SAMPLES_PER_FRAME:
         return AugmentedWaveforms(
             clean_audio=audio.clone(),
             noisy_audio=audio.clone(),
             face=face.clone(),
             weight=weight.clone(),
             phones=phones.clone() if phones is not None else None,
-            is_silent=torch.zeros(0, 1, device=audio.device, dtype=torch.bool),
+            is_silent=torch.zeros(size, 1, device=audio.device, dtype=torch.bool),
         )
     frames = count // SAMPLES_PER_FRAME
+    usable = frames * SAMPLES_PER_FRAME
     device = audio.device
-    blocks = audio.reshape(size, frames, SAMPLES_PER_FRAME)
+    blocks = audio[:, :usable].reshape(size, frames, SAMPLES_PER_FRAME)
     level = blocks.square().mean(-1).sqrt()
 
     voiced = torch.quantile(level, 0.90, dim=1, keepdim=True)
@@ -194,12 +210,17 @@ def augment_waveforms(
     wanted = 10.0 ** ((torch.rand(size, 1, device=device) * 28.0 - 40.0) / 20.0)
     gain = torch.where(has_voice, wanted / voiced.clamp_min(1e-4), torch.ones_like(voiced))
     blocks = blocks * gain[:, :, None]
-    clean_audio = blocks.reshape(size, count)
+    tail = audio[:, usable:] * gain if usable < count else None
+    clean_audio = (
+        blocks.reshape(size, usable) if tail is None else torch.cat([blocks.reshape(size, usable), tail], dim=1)
+    )
 
     gate = torch.quantile(level * gain, 0.30, dim=1, keepdim=True)
     gated = torch.rand(size, 1, device=device) < 0.35
     blocks = torch.where((gated & (level * gain < gate))[:, :, None], 0.0, blocks)
-    noisy_audio = blocks.reshape(size, count)
+    noisy_audio = (
+        blocks.reshape(size, usable) if tail is None else torch.cat([blocks.reshape(size, usable), tail], dim=1)
+    )
 
     tilt = (torch.rand(size, 1, device=device) - 0.5) * 0.8
     noisy_audio = (noisy_audio + tilt * torch.nn.functional.pad(noisy_audio[:, :-1], (1, 0))).clone()

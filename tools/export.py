@@ -72,12 +72,18 @@ def quantise_for_reference(model: SpeechFace) -> SpeechFace:
     return copy_model
 
 
-def encode_model_bytes(model: SpeechFace, info: ExportInfo) -> bytes:
+def encode_model_bytes(
+    model: SpeechFace,
+    info: ExportInfo,
+    channels: tuple[str, ...] = MOUTH_CHANNELS,
+) -> bytes:
+    if len(channels) != model.shape.outputs:
+        raise ValueError(f"channel list length {len(channels)} does not match model outputs {model.shape.outputs}")
     payload = {
         **asdict(model.shape),
         "weight_bytes": WEIGHT_BYTES,
         **asdict(info),
-        "channels": list(MOUTH_CHANNELS),
+        "channels": list(channels),
     }
     header = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     buffer = io.BytesIO()
@@ -89,19 +95,29 @@ def encode_model_bytes(model: SpeechFace, info: ExportInfo) -> bytes:
     return buffer.getvalue()
 
 
-def write_model(path: Path, model: SpeechFace, info: ExportInfo) -> None:
-    data = encode_model_bytes(model, info)
+def write_model(
+    path: Path,
+    model: SpeechFace,
+    info: ExportInfo,
+    channels: tuple[str, ...] = MOUTH_CHANNELS,
+) -> None:
+    data = encode_model_bytes(model, info, channels=channels)
     with atomic_output(path) as stream:
         _ = stream.write(data)
 
 
-def write_ensemble(path: Path, models: list[SpeechFace], info: ExportInfo) -> None:
+def write_ensemble(
+    path: Path,
+    models: list[SpeechFace],
+    info: ExportInfo,
+    channels: tuple[str, ...] = MOUTH_CHANNELS,
+) -> None:
     if not 1 <= len(models) <= MAX_ENSEMBLE_MEMBERS:
         raise ValueError(f"ensemble member count must be between 1 and {MAX_ENSEMBLE_MEMBERS}")
     output_counts = {model.shape.outputs for model in models}
     if len(output_counts) != 1 or len(info.supported) != models[0].shape.outputs:
         raise ValueError("ensemble members and export metadata must share the same output count")
-    encoded = [encode_model_bytes(model, info) for model in models]
+    encoded = [encode_model_bytes(model, info, channels=channels) for model in models]
     total_bytes = 12 + sum(4 + len(blob) for blob in encoded)
     if total_bytes > MAX_MODEL_BYTES:
         raise ValueError(f"ensemble size {total_bytes} exceeds limit {MAX_MODEL_BYTES}")

@@ -82,6 +82,12 @@ class Features(nn.Module):
         return torch.log(power @ self.get_buffer("filters").T + LOG_FLOOR)
 
 
+@dataclass(frozen=True)
+class StatefulHidden:
+    hidden: Tensor
+    state: Tensor
+
+
 class SpeechFace(nn.Module):
     def __init__(self, shape: ModelShape, dropout: float = 0.15, input_dropout: float = 0.05) -> None:
         super().__init__()
@@ -106,12 +112,18 @@ class SpeechFace(nn.Module):
         return self.decode(self.output_drop(self.encode_hidden(audio)))
 
     def encode_hidden(self, audio: Tensor) -> Tensor:
-        return self.from_mel_hidden(self.features(audio))
+        return self.encode_hidden_stateful(audio).hidden
+
+    def encode_hidden_stateful(self, audio: Tensor, state: Tensor | None = None) -> StatefulHidden:
+        return self.from_mel_hidden_stateful(self.features(audio), state)
 
     def from_mel(self, mel: Tensor) -> Tensor:
         return self.decode(self.output_drop(self.from_mel_hidden(mel)))
 
     def from_mel_hidden(self, mel: Tensor) -> Tensor:
+        return self.from_mel_hidden_stateful(mel).hidden
+
+    def from_mel_hidden_stateful(self, mel: Tensor, state: Tensor | None = None) -> StatefulHidden:
         normalised = (mel - self.get_buffer("mean")) * self.get_buffer("scale")
         parts: list[Tensor] = [normalised]
         if self.shape.cmn_alpha > 0.0:
@@ -125,8 +137,9 @@ class SpeechFace(nn.Module):
             transposed = nn.functional.pad(transposed, (self.shape.conv_kernel - 2, 0))
         hidden = nn.functional.silu(self.encode(transposed).transpose(1, 2))
         remembered: Tensor
-        remembered, _ = self.memory(hidden)
-        return remembered
+        next_state: Tensor
+        remembered, next_state = self.memory(hidden, state)
+        return StatefulHidden(hidden=remembered, state=next_state)
 
 
 @dataclass(frozen=True)

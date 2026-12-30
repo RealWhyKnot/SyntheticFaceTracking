@@ -65,3 +65,8 @@ def backward(loss: Tensor) -> None:
 def step_optimiser(optimiser: torch.optim.Optimizer) -> None:
     fn = cast("Callable[[], object]", _lookup(optimiser, "step"))
     _ = fn()
+
+
+def from_numpy(array: object) -> Tensor:
+    fn = cast("Callable[[object], Tensor]", _lookup(torch, "from_numpy"))
+    return fn(array)

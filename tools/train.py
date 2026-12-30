@@ -43,9 +43,10 @@ BILABIAL_CHANNELS = frozenset(
     }
 )
 AUX_PHONE_WEIGHT = 0.15
-AUX_EMOTION_WEIGHT = 0.04
+AUX_EMOTION_WEIGHT = 0.0
 BILABIAL_BOOST = 1.5
 EMA_DECAY = 0.995
+STATE_CARRY_PROB = 0.60
 
 
 @dataclass
@@ -243,7 +244,7 @@ def aux_loss(aux: AuxHeads, hidden: Tensor, batch: Batch) -> Tensor:
         target_phones = batch.phones[:, WARMUP_FRAMES:]
         phone_loss = torch.nn.functional.cross_entropy(preds.phones.reshape(-1, PHONE_COUNT), target_phones.reshape(-1))
         total = total + AUX_PHONE_WEIGHT * phone_loss
-    if batch.emotion is not None:
+    if AUX_EMOTION_WEIGHT > 0.0 and batch.emotion is not None:
         voiced = (
             ~batch.is_silent.squeeze(1)
             if batch.is_silent is not None
@@ -326,9 +327,11 @@ def fit(
     checkpoint_path: Path | None = None,
     val_speakers: tuple[str, ...] = (),
     test_speakers: tuple[str, ...] = (),
+    keep_feature_scale: bool = False,
 ) -> Score:
     windows = Windows(split.train, WINDOW_FRAMES, device, int(args.seed))
-    set_feature_scale(model, windows)
+    if not keep_feature_scale:
+        set_feature_scale(model, windows)
     spread = windows.spread()
     channel_weights = channel_loss_weights(device)
     bilabial_mask = bilabial_channel_mask(device)
@@ -357,13 +360,21 @@ def fit(
     started = time.monotonic()
     distill_w = float(args.distill_weight)
     active_teachers = teachers or []
+    carry_state: Tensor | None = None
 
     for step in range(1, steps + 1):
         batch = augment(windows.draw(int(args.batch)), mic_corrupt=mic_corrupt)
         weight = bilabial_weights(batch, bilabial_mask)
         teacher_face = _teacher_targets(active_teachers, batch, device) if active_teachers else None
+        init_state: Tensor | None = None
+        if carry_state is not None and carry_state.shape[1] == batch.audio.shape[0]:
+            rolled = torch.roll(carry_state, shifts=1, dims=1)
+            keep_mask = (torch.rand((1, batch.audio.shape[0], 1), device=device) < STATE_CARRY_PROB).to(rolled.dtype)
+            init_state = rolled * keep_mask
         with autocast_bf16(device, use_amp):
-            hidden = model.encode_hidden(batch.audio)
+            encoded = model.encode_hidden_stateful(batch.audio, init_state)
+            hidden = encoded.hidden
+            next_state = encoded.state
             predicted = model.decode(model.output_drop(hidden))
             hard = face_loss(predicted, batch.face, weight, spread, channel_weights)
             if teacher_face is not None:
@@ -373,6 +384,10 @@ def fit(
                 loss = hard
             if aux is not None:
                 loss = loss + aux_loss(aux, hidden, batch)
+        if bool(torch.isfinite(next_state).all().item()):
+            carry_state = next_state.detach().float()
+        else:
+            carry_state = None
         optimiser.zero_grad(set_to_none=True)
         backward(loss)
         _ = torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -497,6 +512,7 @@ def parse_args() -> argparse.Namespace:
     _ = parser.add_argument("--val-speakers", default=",".join(DEV_SPEAKERS))
     _ = parser.add_argument("--test-speakers", default=",".join(TEST_SPEAKERS))
     _ = parser.add_argument("--teachers", type=Path, nargs="*", default=[])
+    _ = parser.add_argument("--init", type=Path, default=None)
     _ = parser.add_argument("--distill-weight", type=float, default=0.40)
     _ = parser.add_argument("--clean-teacher", action="store_true")
     _ = parser.add_argument("--no-aux", action="store_true")
@@ -529,15 +545,23 @@ def main() -> int:
     split = load_beat(Path(args.data), val_speakers, lookahead, test_speakers, args.textgrids)
     if not split.train:
         raise SystemExit("no BEAT clips left for training")
-    shape = ModelShape(int(args.hidden), int(args.layers), len(OUTPUT_COLUMNS), conv_kernel=int(args.conv_kernel))
-    model = SpeechFace(shape).to(device)
+    keep_scale = False
+    if args.init is not None:
+        loaded = load_teachers([Path(args.init)], device)[0]
+        model = SpeechFace(loaded.shape).to(device)
+        _ = model.load_state_dict(loaded.state_dict())
+        keep_scale = True
+        LOG.info("initialized from %s (hidden=%d, k=%d)", args.init, loaded.shape.hidden, loaded.shape.conv_kernel)
+    else:
+        shape = ModelShape(int(args.hidden), int(args.layers), len(OUTPUT_COLUMNS), conv_kernel=int(args.conv_kernel))
+        model = SpeechFace(shape).to(device)
     teachers = load_teachers(list(args.teachers), device) if args.teachers else []
     if teachers:
         LOG.info("distilling from %d teacher checkpoints (weight %.2f)", len(teachers), float(args.distill_weight))
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = str(args.name)
-    score = fit(model, split, args, device, teachers, out_dir / f"{name}.pt", val_speakers, test_speakers)
+    score = fit(model, split, args, device, teachers, out_dir / f"{name}.pt", val_speakers, test_speakers, keep_scale)
     report(score, "validation" if split.held_out else "final")
 
     test_score = evaluate(model, split.test, device) if split.test else None
