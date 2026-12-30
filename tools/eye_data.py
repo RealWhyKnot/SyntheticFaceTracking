@@ -264,6 +264,8 @@ def render_human_composite(
 ) -> RenderedScene:
     canvas = resize_rgb_np(bg_room, EYE_INPUT_HEIGHT, EYE_INPUT_WIDTH)
     targets: list[tuple[float, float, float, float]] = []
+    if len(human_faces) == 0 or n_faces <= 0:
+        return RenderedScene(canvas=canvas, targets=targets)
     placed: list[tuple[float, float, float, float]] = []
     for _ in range(n_faces):
         face = human_faces[int(rng.integers(0, len(human_faces)))]
@@ -463,7 +465,8 @@ def build_eval_suite(
     rng = np.random.default_rng(2026)
     h_frames: list[NDArray[np.uint8]] = []
     h_gts: list[list[tuple[float, float, float, float, float, float]]] = []
-    for idx in range(min(max_per_set, len(ade_neg))):
+    human_eval_count = min(max_per_set, len(ade_neg)) if len(human_faces) > 0 else 0
+    for idx in range(human_eval_count):
         rendered = render_human_composite(human_faces, ade_neg[idx % len(ade_neg)], rng, n_faces=1 + (idx % 2))
         if rendered.targets:
             h_frames.append(np.clip(rendered.canvas, 0, 255).astype(np.uint8))

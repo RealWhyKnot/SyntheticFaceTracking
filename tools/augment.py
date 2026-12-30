@@ -282,6 +282,9 @@ def augment_waveforms(
             in_release = do_mute & (grid >= start) & (grid < start + 15)
             in_zero = do_mute & (grid >= start + 15) & (grid < start + span)
             sample_mute = in_mute.repeat_interleave(SAMPLES_PER_FRAME, dim=1)
+            if sample_mute.shape[1] < count:
+                tail = sample_mute[:, -1:].expand(size, count - sample_mute.shape[1])
+                sample_mute = torch.cat((sample_mute, tail), dim=1)
             mute_room = torch.zeros_like(noisy_audio)
             mute_room[mute_idx] = silent_room_audio(int(mute_idx.numel()), count, device)
             use_room_floor = torch.rand(size, 1, device=device) < 0.55

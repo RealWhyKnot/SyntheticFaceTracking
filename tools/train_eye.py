@@ -227,6 +227,8 @@ def mine_hard_negatives(
     device: torch.device,
     top_k: int = 600,
 ) -> NDArray[np.int64]:
+    if top_k <= 0 or len(neg_rooms) == 0:
+        return np.empty(0, dtype=np.int64)
     _ = model.train(False)
     scores = np.zeros(len(neg_rooms), dtype=np.float32)
     for start in range(0, len(neg_rooms), 128):
