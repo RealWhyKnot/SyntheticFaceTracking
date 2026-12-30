@@ -20,6 +20,7 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(5);
 
+    private readonly Lock _gate = new();
     private readonly TimeProvider _time;
     private readonly TrackedDevicePose[] _poses = new TrackedDevicePose[MaxTrackedDevices];
 
@@ -43,46 +44,52 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
 
     public OpenVrPose Sample(int windowWidth, int windowHeight)
     {
-        if (_disposed || (_vrSystemFnTable == 0 && !TryAttach()) || _getPoses == null || _getRoleIndex == null)
+        lock (_gate)
         {
-            return OpenVrPose.None;
-        }
-
-        long now = _time.GetTimestamp();
-        fixed (TrackedDevicePose* posePtr = _poses)
-        {
-            _getPoses(TrackingUniverseStanding, 0.0f, posePtr, MaxTrackedDevices);
-        }
-
-        TrackedDevicePose hmd = _poses[0];
-        if (hmd.DeviceIsConnected == 0 || hmd.PoseIsValid == 0)
-        {
-            if (_lastValidHmdAt != 0 && _time.GetElapsedTime(_lastValidHmdAt, now) > DisconnectTimeout)
+            if (_disposed || (_vrSystemFnTable == 0 && !TryAttach()) || _getPoses == null || _getRoleIndex == null)
             {
-                Detach();
-                _nextProbeAt = now + (long)(ProbeInterval.TotalSeconds * _time.TimestampFrequency);
+                return OpenVrPose.None;
             }
 
-            return OpenVrPose.None;
-        }
+            long now = _time.GetTimestamp();
+            fixed (TrackedDevicePose* posePtr = _poses)
+            {
+                _getPoses(TrackingUniverseStanding, 0.0f, posePtr, MaxTrackedDevices);
+            }
 
-        _lastValidHmdAt = now;
-        return BuildPose(in hmd, windowWidth, windowHeight);
+            TrackedDevicePose hmd = _poses[0];
+            if (hmd.DeviceIsConnected == 0 || hmd.PoseIsValid == 0)
+            {
+                if (_lastValidHmdAt != 0 && _time.GetElapsedTime(_lastValidHmdAt, now) > DisconnectTimeout)
+                {
+                    Detach();
+                    _nextProbeAt = now + (long)(ProbeInterval.TotalSeconds * _time.TimestampFrequency);
+                }
+
+                return OpenVrPose.None;
+            }
+
+            _lastValidHmdAt = now;
+            return BuildPose(in hmd, windowWidth, windowHeight);
+        }
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
-        }
+            if (_disposed)
+            {
+                return;
+            }
 
-        _disposed = true;
-        Detach();
-        if (_libraryHandle != 0)
-        {
-            NativeLibrary.Free(_libraryHandle);
-            _libraryHandle = 0;
+            _disposed = true;
+            Detach();
+            if (_libraryHandle != 0)
+            {
+                NativeLibrary.Free(_libraryHandle);
+                _libraryHandle = 0;
+            }
         }
     }
 

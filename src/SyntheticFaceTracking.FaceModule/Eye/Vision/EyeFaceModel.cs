@@ -104,10 +104,15 @@ internal sealed class EyeFaceModel
     private static EyeFaceLayer LoadLayer(
         Stream stream,
         EyeFaceHeader header,
-        EyeFaceLayerSpec spec,
+        EyeFaceLayerSpec? spec,
         ref LoadShapeState state,
         ref int totalBytesRead)
     {
+        if (spec is null)
+        {
+            throw new InvalidDataException("SFED layer entry was null");
+        }
+
         ValidateSpec(spec, state.Channels);
         bool hswish = string.Equals(spec.Act, "hswish", StringComparison.Ordinal);
         EyeFaceLayerOp op = ParseOp(spec.Op);
@@ -226,9 +231,9 @@ internal sealed class EyeFaceModel
             throw new InvalidDataException($"invalid SFED score threshold {header.ScoreThreshold}");
         }
 
-        if (header.Layers.Length is 0 or > MaxLayers)
+        if (header.Layers is null || header.Layers.Length is 0 or > MaxLayers)
         {
-            throw new InvalidDataException($"invalid SFED layer count {header.Layers.Length}");
+            throw new InvalidDataException($"invalid SFED layer count {header.Layers?.Length ?? 0}");
         }
     }
 

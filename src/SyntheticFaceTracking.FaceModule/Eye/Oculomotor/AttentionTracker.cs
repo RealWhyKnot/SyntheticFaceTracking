@@ -163,7 +163,12 @@ internal sealed class AttentionTracker
                 continue;
             }
 
-            destination[count++] = face;
+            destination[count++] = new FaceAnchor(
+                Math.Clamp(face.CenterX, -1.0f, 1.0f),
+                Math.Clamp(face.CenterY, -1.0f, 1.0f),
+                Math.Clamp(face.EyeHalfSpanX, 0.0f, 1.0f),
+                Math.Clamp(face.Confidence, 0.0f, 1.0f),
+                face.IsBrightEyes);
         }
 
         return count;
@@ -199,7 +204,15 @@ internal sealed class AttentionTracker
                 continue;
             }
 
-            destination[count++] = cluster;
+            destination[count++] = new SalientCluster(
+                Math.Clamp(cluster.CenterX, -1.0f, 1.0f),
+                Math.Clamp(cluster.CenterY, -1.0f, 1.0f),
+                Math.Clamp(cluster.HeadBiasY, -1.0f, 1.0f),
+                Math.Clamp(cluster.Energy, 0.0f, 1000.0f),
+                Math.Clamp(cluster.Novelty, 0.0f, 100.0f),
+                Math.Clamp(cluster.AreaFraction, 0.0f, 1.0f),
+                Math.Clamp(cluster.BoundingWidth, 0.0f, 1.0f),
+                Math.Clamp(cluster.BoundingHeight, 0.0f, 1.0f));
         }
 
         return count;
@@ -212,7 +225,12 @@ internal sealed class AttentionTracker
         float handY,
         float handDepthM)
     {
-        if (!valid || handY > 0.25f || handDepthM < 0.26f)
+        if (!valid
+            || !float.IsFinite(handX)
+            || !float.IsFinite(handY)
+            || !float.IsFinite(handDepthM)
+            || handY > 0.25f
+            || handDepthM < 0.26f)
         {
             return false;
         }

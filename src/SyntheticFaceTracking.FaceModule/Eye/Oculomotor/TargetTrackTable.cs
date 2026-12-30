@@ -53,13 +53,17 @@ internal sealed class TargetTrackTable
 
     private void WarpForEgoMotion(EgoMotionEstimate ego)
     {
-        if (ego.IsSceneCut || ego.Confidence < 0.30f)
+        if (ego.IsSceneCut
+            || !float.IsFinite(ego.Confidence)
+            || ego.Confidence < 0.30f
+            || !float.IsFinite(ego.ShiftX)
+            || !float.IsFinite(ego.ShiftY))
         {
             return;
         }
 
-        float deltaNormX = ego.ShiftX / (FrameGeometry.Width * 0.5f);
-        float deltaNormY = -ego.ShiftY / (FrameGeometry.Height * 0.5f);
+        float deltaNormX = Math.Clamp(ego.ShiftX / (FrameGeometry.Width * 0.5f), -2.0f, 2.0f);
+        float deltaNormY = Math.Clamp(-ego.ShiftY / (FrameGeometry.Height * 0.5f), -2.0f, 2.0f);
         if (MathF.Abs(deltaNormX) < 0.002f && MathF.Abs(deltaNormY) < 0.002f)
         {
             return;

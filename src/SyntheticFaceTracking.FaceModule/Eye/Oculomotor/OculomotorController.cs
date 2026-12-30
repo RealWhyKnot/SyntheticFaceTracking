@@ -185,6 +185,11 @@ internal sealed class OculomotorController
             && CurrentGazeY == 0.0f
             && _microX == 0.0f
             && _microY == 0.0f
+            && _ouFastX == 0.0f
+            && _ouFastY == 0.0f
+            && _ouSlowX == 0.0f
+            && _ouSlowY == 0.0f
+            && _browDrift == 0.0f
             && _expressions.IsRestingSettled;
         return ComposePose(blinkAmount: 0.0f);
     }

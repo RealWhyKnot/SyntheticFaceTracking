@@ -61,18 +61,24 @@ internal sealed class EyeExpressionBlender
 
     public void StepResting(float step)
     {
-        Convergence = MoveTowardZero(Convergence, step);
-        _squintLeft = MoveTowardZero(_squintLeft, step);
-        _squintRight = MoveTowardZero(_squintRight, step);
-        _wide = MoveTowardZero(_wide, step);
-        _lidSoftness = MoveTowardZero(_lidSoftness, step);
-        _browInnerUp = MoveTowardZero(_browInnerUp, step);
-        _browOuterUpLeft = MoveTowardZero(_browOuterUpLeft, step);
-        _browOuterUpRight = MoveTowardZero(_browOuterUpRight, step);
-        _browLowererLeft = MoveTowardZero(_browLowererLeft, step);
-        _browLowererRight = MoveTowardZero(_browLowererRight, step);
-        _browPinch = MoveTowardZero(_browPinch, step);
-        _pupilMm += (RestingPupilMm - _pupilMm) * step;
+        if (!float.IsFinite(step))
+        {
+            return;
+        }
+
+        float clampedStep = Math.Clamp(step, 0.0f, 1.0f);
+        Convergence = MoveTowardZero(Convergence, clampedStep);
+        _squintLeft = MoveTowardZero(_squintLeft, clampedStep);
+        _squintRight = MoveTowardZero(_squintRight, clampedStep);
+        _wide = MoveTowardZero(_wide, clampedStep);
+        _lidSoftness = MoveTowardZero(_lidSoftness, clampedStep);
+        _browInnerUp = MoveTowardZero(_browInnerUp, clampedStep);
+        _browOuterUpLeft = MoveTowardZero(_browOuterUpLeft, clampedStep);
+        _browOuterUpRight = MoveTowardZero(_browOuterUpRight, clampedStep);
+        _browLowererLeft = MoveTowardZero(_browLowererLeft, clampedStep);
+        _browLowererRight = MoveTowardZero(_browLowererRight, clampedStep);
+        _browPinch = MoveTowardZero(_browPinch, clampedStep);
+        _pupilMm += (RestingPupilMm - _pupilMm) * clampedStep;
         if (MathF.Abs(_pupilMm - RestingPupilMm) < 0.02f)
         {
             _pupilMm = RestingPupilMm;

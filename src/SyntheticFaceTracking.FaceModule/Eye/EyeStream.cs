@@ -38,6 +38,7 @@ internal sealed class EyeStream : IDisposable
     private int _settled = 1;
     private bool _running;
     private bool _disposed;
+    private bool _poseDisposed;
     private Action? _cancelCapture;
     private Thread? _captureThread;
 
@@ -93,10 +94,11 @@ internal sealed class EyeStream : IDisposable
         Thread? worker;
         lock (_gate)
         {
+            bool wasDisposed = _disposed;
             _disposed |= disposing;
             if (!_running)
             {
-                if (!disposing)
+                if (!disposing || wasDisposed)
                 {
                     return;
                 }
@@ -117,10 +119,23 @@ internal sealed class EyeStream : IDisposable
             }
         }
 
-        _ = worker?.Join(StopJoinTimeoutMs);
-        if (disposing)
+        bool workerExited = worker is null || worker.Join(StopJoinTimeoutMs);
+        if (disposing && workerExited)
         {
-            _poseSource?.Dispose();
+            bool disposePose;
+            lock (_gate)
+            {
+                disposePose = _captureThread is null && !_poseDisposed;
+                if (disposePose)
+                {
+                    _poseDisposed = true;
+                }
+            }
+
+            if (disposePose)
+            {
+                _poseSource?.Dispose();
+            }
         }
     }
 
@@ -256,14 +271,25 @@ internal sealed class EyeStream : IDisposable
         }
         finally
         {
+            bool disposePose = false;
             lock (_gate)
             {
                 _captureThread = null;
                 _cancelCapture = null;
-                if (_running && !_disposed)
+                if (_disposed && !_poseDisposed)
+                {
+                    _poseDisposed = true;
+                    disposePose = true;
+                }
+                else if (_running && !_disposed)
                 {
                     StartWorker();
                 }
+            }
+
+            if (disposePose)
+            {
+                _poseSource?.Dispose();
             }
         }
     }
