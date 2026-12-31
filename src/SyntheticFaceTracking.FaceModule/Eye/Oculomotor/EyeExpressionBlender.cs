@@ -166,22 +166,24 @@ internal sealed class EyeExpressionBlender
         float gain = _expressionStrength;
         float focusSquint = convergence * 1.4f;
         float blinkScale = 1.0f - (blinkAmount * 0.70f);
-        float emoSquint = (emo.Happy * 0.32f) + (emo.Angry * 0.22f) + (emo.Disgust * 0.34f) + (emo.Contempt * 0.14f);
-        float smileSquintL = SmoothStep(0.24f, 0.72f, voice.SmileLeft) * 0.58f;
-        float smileSquintR = SmoothStep(0.24f, 0.72f, voice.SmileRight) * 0.58f;
-        float targetSquintL = Math.Clamp((smileSquintL + focusSquint + emoSquint) * gain * blinkScale, 0.0f, 0.72f);
-        float targetSquintR = Math.Clamp((smileSquintR + focusSquint + emoSquint) * gain * blinkScale, 0.0f, 0.72f);
+        float smileSuppress = 1.0f - Math.Clamp((emo.Sad * 0.78f) + (emo.Fear * 0.60f) + (emo.Angry * 0.40f), 0.0f, 0.85f);
+        float emoSquint = (emo.Happy * 0.42f) + (emo.Angry * 0.30f) + (emo.Disgust * 0.42f) + (emo.Contempt * 0.18f);
+        float smileSquintL = SmoothStep(0.24f, 0.72f, voice.SmileLeft) * 0.58f * smileSuppress;
+        float smileSquintR = SmoothStep(0.24f, 0.72f, voice.SmileRight) * 0.58f * smileSuppress;
+        float targetSquintL = Math.Clamp((smileSquintL + focusSquint + emoSquint) * gain * blinkScale, 0.0f, 0.80f);
+        float targetSquintR = Math.Clamp((smileSquintR + focusSquint + emoSquint) * gain * blinkScale, 0.0f, 0.80f);
         _squintLeft += (targetSquintL - _squintLeft) * smoothFast;
         _squintRight += (targetSquintR - _squintRight) * smoothFast;
 
         float smileDamp = 1.0f - (Math.Max(_squintLeft, _squintRight) * 0.65f);
-        float upwardWide = SmoothStep(0.16f, 0.52f, currentGazeY) * 0.30f;
-        float emoWide = (emo.Surprise * 0.44f) + (emo.Fear * 0.38f);
-        float burstWide = (vocalBurst * 0.22f) + (arousal * 0.22f);
-        float targetWide = Math.Clamp((upwardWide + burstWide + emoWide) * gain * (1.0f - blinkAmount) * smileDamp, 0.0f, 0.68f);
+        float upwardWide = SmoothStep(0.30f, 0.56f, currentGazeY) * 0.19f;
+        float visualStartle = SmoothStep(0.45f, 0.95f, arousal);
+        float emoWide = (emo.Surprise * 0.58f) + (emo.Fear * 0.50f);
+        float burstWide = (vocalBurst * 0.18f) + (visualStartle * 0.09f);
+        float targetWide = Math.Clamp((upwardWide + burstWide + emoWide) * gain * (1.0f - blinkAmount) * smileDamp, 0.0f, 0.78f);
         _wide += (targetWide - _wide) * smoothFast;
 
-        float targetLidSoft = Math.Clamp(((emo.Sad * 0.09f) + (emo.Disgust * 0.08f) + (emo.Contempt * 0.06f)) * gain, 0.0f, 0.16f);
+        float targetLidSoft = Math.Clamp(((emo.Sad * 0.14f) + (emo.Disgust * 0.10f) + (emo.Contempt * 0.08f) + (emo.Angry * 0.05f)) * gain, 0.0f, 0.22f);
         _lidSoftness += (targetLidSoft - _lidSoftness) * smoothFast;
     }
 
@@ -196,31 +198,32 @@ internal sealed class EyeExpressionBlender
         float smoothMed)
     {
         float gain = _expressionStrength;
-        float speechBrow = (_speechSlow * 0.12f) + (vocalBurst * 0.38f);
-        float gazeBrowUp = SmoothStep(0.14f, 0.50f, currentGazeY) * 0.26f;
-        float baseUp = gazeBrowUp + speechBrow + (arousal * 0.18f);
+        float speechBrow = (_speechSlow * 0.10f) + (vocalBurst * 0.34f);
+        float gazeBrowUp = SmoothStep(0.28f, 0.56f, currentGazeY) * 0.15f;
+        float visualStartle = SmoothStep(0.45f, 0.95f, arousal);
+        float baseUp = gazeBrowUp + speechBrow + (visualStartle * 0.08f);
 
-        float emoInnerUp = (emo.Sad * 0.44f) + (emo.Surprise * 0.48f) + (emo.Fear * 0.44f) + (emo.Happy * 0.12f);
-        float emoOuterUpL = (emo.Surprise * 0.48f) + (emo.Fear * 0.22f) + (emo.Happy * 0.14f);
-        float emoOuterUpR = emoOuterUpL + (emo.Contempt * 0.24f);
-        float sadOuterSuppress = 1.0f - (emo.Sad * 0.72f);
+        float emoInnerUp = (emo.Sad * 0.58f) + (emo.Surprise * 0.60f) + (emo.Fear * 0.56f) + (emo.Happy * 0.18f);
+        float emoOuterUpL = (emo.Surprise * 0.58f) + (emo.Fear * 0.24f) + (emo.Happy * 0.22f);
+        float emoOuterUpR = emoOuterUpL + (emo.Contempt * 0.36f);
+        float sadOuterSuppress = 1.0f - (emo.Sad * 0.78f);
 
-        float targetInner = Math.Clamp((baseUp + emoInnerUp) * gain, 0.0f, 0.75f);
-        float targetOuterL = Math.Clamp(((baseUp * 0.86f) + emoOuterUpL) * sadOuterSuppress * gain, 0.0f, 0.72f);
-        float targetOuterR = Math.Clamp(((baseUp * 0.86f) + emoOuterUpR) * sadOuterSuppress * gain, 0.0f, 0.72f);
+        float targetInner = Math.Clamp((baseUp + emoInnerUp) * gain, 0.0f, 0.85f);
+        float targetOuterL = Math.Clamp(((baseUp * 0.86f) + emoOuterUpL) * sadOuterSuppress * gain, 0.0f, 0.82f);
+        float targetOuterR = Math.Clamp(((baseUp * 0.86f) + emoOuterUpR) * sadOuterSuppress * gain, 0.0f, 0.82f);
 
-        float gazeBrowDown = SmoothStep(-0.18f, -0.56f, currentGazeY) * 0.12f;
+        float gazeBrowDown = SmoothStep(-0.22f, -0.58f, currentGazeY) * 0.10f;
         float thinkFurrow = aversionActive ? 0.08f : 0.0f;
-        float effortFurrow = (SmoothStep(0.18f, 0.80f, voice.Effort) * 0.38f) + (convergence * 1.2f);
-        float emoDown = (emo.Angry * 0.46f) + (emo.Disgust * 0.34f);
-        float emoDownL = emoDown + (emo.Contempt * 0.12f);
+        float effortFurrow = (SmoothStep(0.18f, 0.80f, voice.Effort) * 0.36f) + (convergence * 1.1f);
+        float emoDown = (emo.Angry * 0.58f) + (emo.Disgust * 0.44f);
+        float emoDownL = emoDown + (emo.Contempt * 0.22f);
         float emoDownR = emoDown;
         float downMask = 1.0f - (Math.Max(targetOuterL, targetOuterR) * 0.55f);
 
-        float targetDownL = Math.Clamp((((gazeBrowDown + thinkFurrow + effortFurrow) * downMask) + emoDownL) * gain, 0.0f, 0.65f);
-        float targetDownR = Math.Clamp((((gazeBrowDown + thinkFurrow + effortFurrow) * downMask) + emoDownR) * gain, 0.0f, 0.65f);
-        float emoPinch = (emo.Angry * 0.42f) + (emo.Sad * 0.28f) + (emo.Fear * 0.34f) + (emo.Disgust * 0.30f);
-        float targetPinch = Math.Clamp((((targetDownL + targetDownR) * 0.36f) + emoPinch) * gain, 0.0f, 0.65f);
+        float targetDownL = Math.Clamp((((gazeBrowDown + thinkFurrow + effortFurrow) * downMask) + emoDownL) * gain, 0.0f, 0.78f);
+        float targetDownR = Math.Clamp((((gazeBrowDown + thinkFurrow + effortFurrow) * downMask) + emoDownR) * gain, 0.0f, 0.78f);
+        float emoPinch = (emo.Angry * 0.54f) + (emo.Sad * 0.40f) + (emo.Fear * 0.44f) + (emo.Disgust * 0.40f);
+        float targetPinch = Math.Clamp((((targetDownL + targetDownR) * 0.36f) + emoPinch) * gain, 0.0f, 0.78f);
 
         _browInnerUp += (targetInner - _browInnerUp) * smoothMed;
         _browOuterUpLeft += (targetOuterL - _browOuterUpLeft) * smoothMed;

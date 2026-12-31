@@ -5,18 +5,27 @@ namespace SyntheticFaceTracking.FaceModule;
 internal sealed class VoiceEmotionTracker
 {
     private const float BlockSeconds = 0.020f;
-    private const float AttackTauSec = 0.28f;
-    private const float ReleaseTauSec = 0.85f;
-    private const float SilenceDecayTauSec = 1.15f;
-    private const float EmotionGateLow = 0.28f;
-    private const float EmotionGateHigh = 0.68f;
+    private const float AttackTauSec = 0.16f;
+    private const float ReleaseTauSec = 0.90f;
+    private const float SilenceDecayTauSec = 1.35f;
+    private const float EmotionGateLow = 0.26f;
+    private const float EmotionGateHigh = 0.64f;
     private const float NeutralSuppressWeight = 0.72f;
+    private const float TargetSpeechRms = 0.08f;
+    private const float AgcMinRms = 0.002f;
+    private const float AgcFloorRms = 0.004f;
+    private const float AgcMinGain = 0.25f;
+    private const float AgcMaxGain = 12.0f;
+    private const float AgcSteadyAlpha = 0.007968f;
+    private const float CmnUpdateMinRms = 0.004f;
 
     private readonly FaceNetwork _network;
     private readonly float[] _sanitizedBlock = new float[MelFeatures.BlockSamples];
     private readonly float[] _logits = new float[VoiceEmotionModel.OutputCount];
     private readonly float[] _probs = new float[VoiceEmotionModel.EmotionCount];
 
+    private float _speechRmsEma = TargetSpeechRms;
+    private int _speechBlocks;
     private float _neutral = 1.0f;
     private float _happy;
     private float _angry;
@@ -50,6 +59,8 @@ internal sealed class VoiceEmotionTracker
         _network.Reset();
         Array.Clear(_logits);
         Array.Clear(_probs);
+        _speechRmsEma = TargetSpeechRms;
+        _speechBlocks = 0;
         _neutral = 1.0f;
         _happy = 0.0f;
         _angry = 0.0f;
@@ -66,13 +77,10 @@ internal sealed class VoiceEmotionTracker
     public void Step(ReadOnlySpan<float> block, bool speechActive)
     {
         ArgumentOutOfRangeException.ThrowIfNotEqual(block.Length, _sanitizedBlock.Length, nameof(block));
-        for (int index = 0; index < block.Length; index++)
-        {
-            float sample = block[index];
-            _sanitizedBlock[index] = float.IsFinite(sample) ? Math.Clamp(sample, -16.0f, 16.0f) : 0.0f;
-        }
+        float agcRms = PrepareBlock(block, speechActive);
+        bool updateCmn = speechActive && agcRms >= CmnUpdateMinRms;
 
-        _network.Step(_sanitizedBlock, _logits);
+        _network.Step(_sanitizedBlock, _logits, updateCmn);
         if (!speechActive)
         {
             DecayTowardCalm(BlockSeconds);
@@ -84,22 +92,14 @@ internal sealed class VoiceEmotionTracker
         float rawArousal = Sigmoid(_logits[VoiceEmotionModel.EmotionCount]);
         float expressGate = 1.0f - (SmoothStep(0.55f, 0.90f, rawNeutral) * NeutralSuppressWeight);
 
-        float targetHappy = GateEmotion(_probs[1]) * expressGate;
-        float targetAngry = GateEmotion(_probs[2]) * expressGate;
-        float targetSad = GateEmotion(_probs[3]) * expressGate;
-        float targetContempt = GateEmotion(_probs[4]) * expressGate;
-        float targetSurprise = GateEmotion(_probs[5]) * expressGate;
-        float targetFear = GateEmotion(_probs[6]) * expressGate;
-        float targetDisgust = GateEmotion(_probs[7]) * expressGate;
+        _happy = Smooth(_happy, GateEmotion(_probs[1]) * expressGate, BlockSeconds);
+        _angry = Smooth(_angry, GateEmotion(_probs[2]) * expressGate, BlockSeconds);
+        _sad = Smooth(_sad, GateEmotion(_probs[3]) * expressGate, BlockSeconds);
+        _contempt = Smooth(_contempt, GateEmotion(_probs[4]) * expressGate, BlockSeconds);
+        _surprise = Smooth(_surprise, GateEmotion(_probs[5]) * expressGate, BlockSeconds);
+        _fear = Smooth(_fear, GateEmotion(_probs[6]) * expressGate, BlockSeconds);
+        _disgust = Smooth(_disgust, GateEmotion(_probs[7]) * expressGate, BlockSeconds);
         float targetArousal = Math.Clamp(rawArousal * (0.35f + (0.65f * expressGate)), 0.0f, 1.0f);
-
-        _happy = Smooth(_happy, targetHappy, BlockSeconds);
-        _angry = Smooth(_angry, targetAngry, BlockSeconds);
-        _sad = Smooth(_sad, targetSad, BlockSeconds);
-        _contempt = Smooth(_contempt, targetContempt, BlockSeconds);
-        _surprise = Smooth(_surprise, targetSurprise, BlockSeconds);
-        _fear = Smooth(_fear, targetFear, BlockSeconds);
-        _disgust = Smooth(_disgust, targetDisgust, BlockSeconds);
         _arousal = Smooth(_arousal, targetArousal, BlockSeconds);
         _neutral = Math.Clamp(1.0f - MaxExpressive(), 0.0f, 1.0f);
     }
@@ -112,7 +112,6 @@ internal sealed class VoiceEmotionTracker
         }
 
         float dt = Math.Clamp(deltaSeconds, 0.0f, 0.5f);
-
         float keep = MathF.Exp(-dt / SilenceDecayTauSec);
         _happy = SnapZero(_happy * keep);
         _angry = SnapZero(_angry * keep);
@@ -123,6 +122,41 @@ internal sealed class VoiceEmotionTracker
         _disgust = SnapZero(_disgust * keep);
         _arousal = SnapZero(_arousal * keep);
         _neutral = Math.Clamp(1.0f - MaxExpressive(), 0.0f, 1.0f);
+    }
+
+    private float PrepareBlock(ReadOnlySpan<float> block, bool speechActive)
+    {
+        float rawSumSq = 0.0f;
+        for (int index = 0; index < block.Length; index++)
+        {
+            float sample = block[index];
+            float clean = float.IsFinite(sample) ? Math.Clamp(sample, -16.0f, 16.0f) : 0.0f;
+            _sanitizedBlock[index] = clean;
+            rawSumSq += clean * clean;
+        }
+
+        float rawRms = MathF.Sqrt(rawSumSq / block.Length);
+        if (speechActive && rawRms >= AgcMinRms)
+        {
+            if (_speechBlocks < int.MaxValue)
+            {
+                _speechBlocks++;
+            }
+
+            float alpha = MathF.Max(AgcSteadyAlpha, 1.0f / (_speechBlocks + 4));
+            _speechRmsEma += alpha * (MathF.Min(rawRms, 1.0f) - _speechRmsEma);
+        }
+
+        float gain = Math.Clamp(TargetSpeechRms / MathF.Max(_speechRmsEma, AgcFloorRms), AgcMinGain, AgcMaxGain);
+        float scaledSumSq = 0.0f;
+        for (int index = 0; index < _sanitizedBlock.Length; index++)
+        {
+            float scaled = Math.Clamp(_sanitizedBlock[index] * gain, -1.0f, 1.0f);
+            _sanitizedBlock[index] = scaled;
+            scaledSumSq += scaled * scaled;
+        }
+
+        return MathF.Sqrt(scaledSumSq / _sanitizedBlock.Length);
     }
 
     private float MaxExpressive() =>

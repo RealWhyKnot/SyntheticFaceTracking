@@ -122,7 +122,7 @@ internal sealed class ExpressionMapper
     {
         foreach ((int channel, int shape) in _direct)
         {
-            shapes[shape].Weight = channels[channel];
+            shapes[shape].Weight = ClampUnit(channels[channel]);
         }
 
         foreach (int shape in ZeroedShapes)
@@ -130,9 +130,10 @@ internal sealed class ExpressionMapper
             shapes[shape].Weight = 0.0f;
         }
 
-        if (emotion.ExpressiveStrength >= 0.002f)
+        VoiceEmotionState cleanEmotion = SanitizeEmotion(in emotion);
+        if (cleanEmotion.ExpressiveStrength >= 0.002f)
         {
-            ApplyEmotionTints(shapes, in emotion);
+            ApplyEmotionTints(shapes, in cleanEmotion);
         }
     }
 
@@ -141,57 +142,129 @@ internal sealed class ExpressionMapper
 
     public VoiceContext ExtractVoiceContext(ReadOnlySpan<float> channels, VoiceEmotionState emotion)
     {
-        float jaw = Math.Max(0.0f, channels[_jawOpenChannel] - 0.04f);
-        float lowerDown = Math.Max(0.0f, ((channels[_mouthLowerDownLeftChannel] + channels[_mouthLowerDownRightChannel]) * 0.5f) - 0.04f);
-        float upperUp = Math.Max(0.0f, ((channels[_mouthUpperUpLeftChannel] + channels[_mouthUpperUpRightChannel]) * 0.5f) - 0.04f);
-        float funnel = Math.Max(0.0f, channels[_mouthFunnelChannel] - 0.05f);
+        VoiceEmotionState cleanEmotion = SanitizeEmotion(in emotion);
+        float jaw = Math.Max(0.0f, SafeChannel(channels, _jawOpenChannel) - 0.04f);
+        float lowerDown = Math.Max(0.0f, ((SafeChannel(channels, _mouthLowerDownLeftChannel) + SafeChannel(channels, _mouthLowerDownRightChannel)) * 0.5f) - 0.04f);
+        float upperUp = Math.Max(0.0f, ((SafeChannel(channels, _mouthUpperUpLeftChannel) + SafeChannel(channels, _mouthUpperUpRightChannel)) * 0.5f) - 0.04f);
+        float funnel = Math.Max(0.0f, SafeChannel(channels, _mouthFunnelChannel) - 0.05f);
         float speech = Math.Clamp(Math.Max(jaw * 1.25f, (jaw * 0.58f) + (lowerDown * 0.42f) + (funnel * 0.30f) + (upperUp * 0.24f)), 0.0f, 1.0f);
 
-        float smileL = Math.Clamp((channels[_smileLeftChannel] * 0.78f) + (channels[_cheekSquintLeftChannel] * 0.38f), 0.0f, 1.0f);
-        float smileR = Math.Clamp((channels[_smileRightChannel] * 0.78f) + (channels[_cheekSquintRightChannel] * 0.38f), 0.0f, 1.0f);
+        float smileSuppress = 1.0f - Math.Clamp((cleanEmotion.Sad * 0.78f) + (cleanEmotion.Fear * 0.60f) + (cleanEmotion.Angry * 0.45f), 0.0f, 0.85f);
+        float smileL = Math.Clamp(((SafeChannel(channels, _smileLeftChannel) * 0.78f) + (SafeChannel(channels, _cheekSquintLeftChannel) * 0.38f)) * smileSuppress, 0.0f, 1.0f);
+        float smileR = Math.Clamp(((SafeChannel(channels, _smileRightChannel) * 0.78f) + (SafeChannel(channels, _cheekSquintRightChannel) * 0.38f)) * smileSuppress, 0.0f, 1.0f);
 
-        float frown = Math.Max(0.0f, ((channels[_frownLeftChannel] + channels[_frownRightChannel]) * 0.5f) - 0.06f);
-        float sneer = Math.Max(0.0f, ((channels[_sneerLeftChannel] + channels[_sneerRightChannel]) * 0.5f) - 0.08f);
-        float press = Math.Max(0.0f, ((channels[_pressLeftChannel] + channels[_pressRightChannel]) * 0.5f) - 0.08f);
+        float frown = Math.Max(0.0f, ((SafeChannel(channels, _frownLeftChannel) + SafeChannel(channels, _frownRightChannel)) * 0.5f) - 0.06f);
+        float sneer = Math.Max(0.0f, ((SafeChannel(channels, _sneerLeftChannel) + SafeChannel(channels, _sneerRightChannel)) * 0.5f) - 0.08f);
+        float press = Math.Max(0.0f, ((SafeChannel(channels, _pressLeftChannel) + SafeChannel(channels, _pressRightChannel)) * 0.5f) - 0.08f);
         float effort = Math.Clamp((frown * 0.85f) + (sneer * 0.70f) + (press * 0.45f), 0.0f, 1.0f);
 
-        return new VoiceContext(speech, smileL, smileR, effort, emotion);
+        return new VoiceContext(speech, smileL, smileR, effort, cleanEmotion);
     }
 
     private static void ApplyEmotionTints(UnifiedExpressionShape[] shapes, in VoiceEmotionState emo)
     {
-        float jawOpen = shapes[(int)UnifiedExpressions.JawOpen].Weight;
-        float speechRoom = 1.0f - Math.Clamp(jawOpen * 0.50f, 0.0f, 0.50f);
+        SuppressConflictingSmile(shapes, in emo);
 
-        AddTint(shapes, UnifiedExpressions.CheekSquintLeft, (emo.Happy * 0.26f) + (emo.Disgust * 0.14f));
-        AddTint(shapes, UnifiedExpressions.CheekSquintRight, (emo.Happy * 0.26f) + (emo.Disgust * 0.14f));
-        AddTint(shapes, UnifiedExpressions.MouthCornerPullLeft, emo.Happy * 0.20f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthCornerPullRight, ((emo.Happy * 0.20f) + (emo.Contempt * 0.18f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthDimpleLeft, emo.Happy * 0.10f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthDimpleRight, ((emo.Happy * 0.10f) + (emo.Contempt * 0.16f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthFrownLeft, ((emo.Sad * 0.24f) + (emo.Fear * 0.10f) + (emo.Contempt * 0.08f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthFrownRight, ((emo.Sad * 0.24f) + (emo.Fear * 0.10f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.NoseSneerLeft, (emo.Disgust * 0.34f) + (emo.Angry * 0.10f));
-        AddTint(shapes, UnifiedExpressions.NoseSneerRight, (emo.Disgust * 0.34f) + (emo.Angry * 0.10f));
-        AddTint(shapes, UnifiedExpressions.MouthUpperUpLeft, ((emo.Disgust * 0.18f) + (emo.Angry * 0.12f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthUpperUpRight, ((emo.Disgust * 0.18f) + (emo.Angry * 0.12f)) * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthPressLeft, emo.Angry * 0.14f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthPressRight, emo.Angry * 0.14f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthStretchLeft, emo.Fear * 0.18f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthStretchRight, emo.Fear * 0.18f * speechRoom);
-        AddTint(shapes, UnifiedExpressions.MouthRaiserLower, ((emo.Sad * 0.14f) + (emo.Angry * 0.10f)) * speechRoom);
+        float jawOpen = ClampUnit(shapes[(int)UnifiedExpressions.JawOpen].Weight);
+        float speechRoom = 1.0f - Math.Clamp(jawOpen * 0.30f, 0.0f, 0.30f);
+        float jawRoom = 1.0f - jawOpen;
+
+        AddTint(shapes, UnifiedExpressions.JawOpen, ((emo.Surprise * 0.16f) + (emo.Fear * 0.08f)) * jawRoom);
+        AddPairTint(shapes, UnifiedExpressions.LipFunnelUpperLeft, UnifiedExpressions.LipFunnelUpperRight, emo.Surprise * 0.14f * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.LipFunnelLowerLeft, UnifiedExpressions.LipFunnelLowerRight, emo.Surprise * 0.14f * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.CheekSquintLeft, UnifiedExpressions.CheekSquintRight, (emo.Happy * 0.34f) + (emo.Disgust * 0.18f));
+        AddTint(shapes, UnifiedExpressions.MouthCornerPullLeft, emo.Happy * 0.34f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthCornerSlantLeft, emo.Happy * 0.26f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthCornerPullRight, ((emo.Happy * 0.34f) + (emo.Contempt * 0.30f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthCornerSlantRight, ((emo.Happy * 0.26f) + (emo.Contempt * 0.22f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthDimpleLeft, emo.Happy * 0.18f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthDimpleRight, ((emo.Happy * 0.18f) + (emo.Contempt * 0.24f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthFrownLeft, ((emo.Sad * 0.42f) + (emo.Fear * 0.18f) + (emo.Angry * 0.14f) + (emo.Contempt * 0.18f)) * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthFrownRight, ((emo.Sad * 0.42f) + (emo.Fear * 0.18f) + (emo.Angry * 0.14f)) * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.NoseSneerLeft, UnifiedExpressions.NoseSneerRight, (emo.Disgust * 0.42f) + (emo.Angry * 0.16f));
+        AddPairTint(shapes, UnifiedExpressions.MouthUpperUpLeft, UnifiedExpressions.MouthUpperUpRight, ((emo.Disgust * 0.26f) + (emo.Angry * 0.18f)) * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.MouthUpperDeepenLeft, UnifiedExpressions.MouthUpperDeepenRight, emo.Disgust * 0.18f * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.MouthPressLeft, UnifiedExpressions.MouthPressRight, emo.Angry * 0.26f * speechRoom);
+        AddPairTint(shapes, UnifiedExpressions.MouthStretchLeft, UnifiedExpressions.MouthStretchRight, emo.Fear * 0.30f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthRaiserUpper, emo.Disgust * 0.16f * speechRoom);
+        AddTint(shapes, UnifiedExpressions.MouthRaiserLower, ((emo.Sad * 0.24f) + (emo.Angry * 0.18f)) * speechRoom);
     }
 
-    private static void AddTint(UnifiedExpressionShape[] shapes, UnifiedExpressions expression, float delta)
+    private static void SuppressConflictingSmile(UnifiedExpressionShape[] shapes, in VoiceEmotionState emo)
     {
-        if (delta <= 0.001f)
+        float negSmileSuppress = Math.Clamp((emo.Sad * 0.75f) + (emo.Angry * 0.65f) + (emo.Disgust * 0.55f) + (emo.Fear * 0.55f), 0.0f, 0.82f);
+        float leftSmileKeep = 1.0f - Math.Clamp(negSmileSuppress + (emo.Contempt * 0.65f), 0.0f, 0.85f);
+        float rightSmileKeep = 1.0f - negSmileSuppress;
+        if (leftSmileKeep < 0.999f)
+        {
+            ScaleShape(shapes, UnifiedExpressions.MouthCornerPullLeft, leftSmileKeep);
+            ScaleShape(shapes, UnifiedExpressions.MouthCornerSlantLeft, leftSmileKeep);
+            ScaleShape(shapes, UnifiedExpressions.MouthDimpleLeft, leftSmileKeep);
+        }
+
+        if (rightSmileKeep < 0.999f)
+        {
+            ScaleShape(shapes, UnifiedExpressions.MouthCornerPullRight, rightSmileKeep);
+            ScaleShape(shapes, UnifiedExpressions.MouthCornerSlantRight, rightSmileKeep);
+            ScaleShape(shapes, UnifiedExpressions.MouthDimpleRight, rightSmileKeep);
+        }
+
+        float cheekKeep = 1.0f - Math.Clamp((emo.Sad * 0.75f) + (emo.Fear * 0.60f), 0.0f, 0.80f);
+        if (cheekKeep < 0.999f)
+        {
+            ScaleShape(shapes, UnifiedExpressions.CheekSquintLeft, cheekKeep);
+            ScaleShape(shapes, UnifiedExpressions.CheekSquintRight, cheekKeep);
+        }
+    }
+
+    private static void AddPairTint(
+        UnifiedExpressionShape[] shapes,
+        UnifiedExpressions left,
+        UnifiedExpressions right,
+        float delta)
+    {
+        AddTint(shapes, left, delta);
+        AddTint(shapes, right, delta);
+    }
+
+    private static void ScaleShape(UnifiedExpressionShape[] shapes, UnifiedExpressions expression, float factor)
+    {
+        if (!float.IsFinite(factor))
         {
             return;
         }
 
         int slot = (int)expression;
-        shapes[slot].Weight = Math.Clamp(shapes[slot].Weight + delta, 0.0f, 1.0f);
+        float current = ClampUnit(shapes[slot].Weight);
+        shapes[slot].Weight = Math.Clamp(current * factor, 0.0f, 1.0f);
     }
+
+    private static void AddTint(UnifiedExpressionShape[] shapes, UnifiedExpressions expression, float delta)
+    {
+        if (!float.IsFinite(delta) || delta <= 0.001f)
+        {
+            return;
+        }
+
+        int slot = (int)expression;
+        float current = ClampUnit(shapes[slot].Weight);
+        shapes[slot].Weight = Math.Clamp(current + delta, 0.0f, 1.0f);
+    }
+
+    private static float SafeChannel(ReadOnlySpan<float> channels, int index) => ClampUnit(channels[index]);
+
+    private static float ClampUnit(float value) => float.IsFinite(value) ? Math.Clamp(value, 0.0f, 1.0f) : 0.0f;
+
+    private static VoiceEmotionState SanitizeEmotion(in VoiceEmotionState emo) => new(
+        float.IsFinite(emo.Neutral) ? Math.Clamp(emo.Neutral, 0.0f, 1.0f) : 1.0f,
+        ClampUnit(emo.Happy),
+        ClampUnit(emo.Angry),
+        ClampUnit(emo.Sad),
+        ClampUnit(emo.Contempt),
+        ClampUnit(emo.Surprise),
+        ClampUnit(emo.Fear),
+        ClampUnit(emo.Disgust),
+        ClampUnit(emo.Arousal));
 
     private static int Find(Dictionary<string, int> index, string channel) =>
         index.TryGetValue(channel, out int position)

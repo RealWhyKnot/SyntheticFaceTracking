@@ -5,7 +5,10 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 import numpy as np
 import torch
@@ -33,6 +36,8 @@ OUTPUT_COUNT = 9
 WINDOW_FRAMES = 250
 EMOTION_BASE_AROUSAL = (0.06, 0.72, 0.88, 0.24, 0.42, 0.90, 0.85, 0.60)
 BEAT_CLASS_PROBS = (0.16, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12, 0.12)
+CREMAD_CLASSES = (0, 1, 2, 3, 6, 7)
+CREMAD_CLASS_PROBS = (0.18, 0.17, 0.17, 0.17, 0.155, 0.155)
 MELD_CLASSES = (0, 1, 2, 3, 5, 6, 7)
 MELD_CLASS_PROBS = (0.22, 0.13, 0.13, 0.13, 0.13, 0.13, 0.13)
 
@@ -65,13 +70,54 @@ class FrameTargets:
     voiced: Tensor
 
 
+def cache_split_ready(cache_dir: Path, split: str) -> bool:
+    return all((cache_dir / f"{split}_{name}.npy").exists() for name in ("audio", "offsets", "labels"))
+
+
+def pick_available_class(
+    classes: Sequence[int],
+    weights: Sequence[float],
+    by_class: Mapping[int, NDArray[np.int64]],
+    rng: np.random.Generator,
+) -> int | None:
+    avail_c: list[int] = []
+    avail_w: list[float] = []
+    for cls, weight in zip(classes, weights, strict=True):
+        pool = by_class.get(cls)
+        if pool is not None and len(pool) > 0:
+            avail_c.append(cls)
+            avail_w.append(max(0.0, float(weight)))
+    if not avail_c:
+        avail_c = [cls for cls, pool in by_class.items() if 0 <= cls < EMOTION_COUNT and len(pool) > 0]
+        if not avail_c:
+            return None
+        avail_w = [1.0] * len(avail_c)
+    probs = np.asarray(avail_w, dtype=np.float64)
+    total = float(probs.sum())
+    probs = probs / total if total > 0.0 else np.full(len(avail_c), 1.0 / len(avail_c), dtype=np.float64)
+    return int(rng.choice(avail_c, p=probs))
+
+
+def _parse_beat_speakers(raw_meta: object, expected_count: int) -> list[str]:
+    if isinstance(raw_meta, dict):
+        meta = cast("dict[str, object]", raw_meta)
+        raw_speakers = meta.get("speakers")
+        if isinstance(raw_speakers, list):
+            speakers_obj = cast("list[object]", raw_speakers)
+            if len(speakers_obj) == expected_count and all(isinstance(spk, str) for spk in speakers_obj):
+                return cast("list[str]", speakers_obj)
+    raise ValueError("beat_train_meta.json must contain a speakers string list matching labels")
+
+
 def load_beat_train_corpus(pseudo_dir: Path) -> BeatSplits:
-    audio = cast("NDArray[np.int16]", np.load(pseudo_dir / "beat_train_audio.npy", mmap_mode="r"))
     frame_offs = cast("NDArray[np.int64]", np.load(pseudo_dir / "beat_train_offsets.npy"))
     sample_offs = frame_offs * SAMPLES_PER_FRAME
     emotions = cast("NDArray[np.int64]", np.load(pseudo_dir / "beat_train_emotions.npy")).astype(np.int64)
-    meta = cast("dict[str, object]", json.loads((pseudo_dir / "beat_train_meta.json").read_text(encoding="utf-8")))
-    speakers = cast("list[str]", meta["speakers"])
+    if len(sample_offs) != len(emotions) + 1:
+        raise ValueError(f"BEAT offsets count {len(sample_offs)} != labels + 1 ({len(emotions) + 1})")
+    raw_meta: object = json.loads((pseudo_dir / "beat_train_meta.json").read_text(encoding="utf-8"))
+    speakers = _parse_beat_speakers(raw_meta, len(emotions))
+    audio = cast("NDArray[np.int16]", np.load(pseudo_dir / "beat_train_audio.npy", mmap_mode="r"))
     dev_set = set(DEV_SPEAKERS)
     test_set = set(TEST_SPEAKERS)
 
@@ -79,10 +125,13 @@ def load_beat_train_corpus(pseudo_dir: Path) -> BeatSplits:
     dev_by: dict[int, list[int]] = {cls: [] for cls in range(EMOTION_COUNT)}
     min_samples = WINDOW_FRAMES * SAMPLES_PER_FRAME
     for cid, (spk, emo) in enumerate(zip(speakers, emotions, strict=True)):
+        cls = int(emo)
+        if not (0 <= cls < EMOTION_COUNT):
+            continue
         if spk in test_set or int(sample_offs[cid + 1] - sample_offs[cid]) < min_samples:
             continue
         target = dev_by if spk in dev_set else train_by
-        target[int(emo)].append(cid)
+        target[cls].append(cid)
 
     train_corpus = EmotionCorpus(
         audio=audio,
@@ -103,16 +152,23 @@ def load_meld_corpus(meld_cache: Path, split: str) -> EmotionCorpus:
     audio = cast("NDArray[np.int16]", np.load(meld_cache / f"{split}_audio.npy", mmap_mode="r"))
     offsets = cast("NDArray[np.int64]", np.load(meld_cache / f"{split}_offsets.npy")).astype(np.int64)
     labels = cast("NDArray[np.int64]", np.load(meld_cache / f"{split}_labels.npy")).astype(np.int64)
+    if len(offsets) != len(labels) + 1:
+        raise ValueError(f"{split} offsets count {len(offsets)} != labels + 1 ({len(labels) + 1})")
     by_class: dict[int, list[int]] = {cls: [] for cls in range(EMOTION_COUNT)}
     for cid, emo in enumerate(labels):
-        if int(offsets[cid + 1] - offsets[cid]) >= SAMPLE_RATE // 2:
-            by_class[int(emo)].append(cid)
+        cls = int(emo)
+        if 0 <= cls < EMOTION_COUNT and int(offsets[cid + 1] - offsets[cid]) >= SAMPLE_RATE // 2:
+            by_class[cls].append(cid)
     return EmotionCorpus(
         audio=audio,
         offsets=offsets,
         labels=labels,
         by_class={cls: np.asarray(vals, dtype=np.int64) for cls, vals in by_class.items() if vals},
     )
+
+
+def load_cremad_corpus(cremad_cache: Path, split: str) -> EmotionCorpus:
+    return load_meld_corpus(cremad_cache, split)
 
 
 def load_beat_test_clips(beat_dir: Path) -> list[tuple[NDArray[np.int16], int]]:
@@ -133,7 +189,9 @@ def corpus_to_eval_items(corpus: EmotionCorpus, max_per_class: int) -> list[tupl
     return items
 
 
-def _speed_perturb_np(audio: NDArray[np.float32], rate: float, target_len: int) -> NDArray[np.float32]:
+def speed_perturb(audio: NDArray[np.float32], rate: float, target_len: int) -> NDArray[np.float32]:
+    if len(audio) == 0 or target_len <= 0:
+        return np.zeros(0, dtype=np.float32)
     if abs(rate - 1.0) < 0.01:
         return audio[:target_len]
     src_len = len(audio)
@@ -154,7 +212,7 @@ def _draw_meld_window(
     clip = np.asarray(corpus.audio[a0:a1], dtype=np.float32) / 32768.0
     if rng.random() < 0.30 and len(clip) >= SAMPLE_RATE:
         rate = float(rng.uniform(0.92, 1.10))
-        clip = _speed_perturb_np(clip, rate, max(SAMPLE_RATE // 2, round(len(clip) / rate)))
+        clip = speed_perturb(clip, rate, max(SAMPLE_RATE // 2, round(len(clip) / rate)))
     if len(clip) >= win_samples:
         start = int(rng.integers(0, len(clip) - win_samples + 1))
         return clip[start : start + win_samples]
@@ -181,7 +239,7 @@ def _draw_beat_window(
         return out
     if rng.random() < 0.35 and len(seg) >= int(win_samples * 1.13):
         rate = float(rng.uniform(0.90, 1.12))
-        return _speed_perturb_np(seg, rate, win_samples)
+        return speed_perturb(seg, rate, win_samples)
     return seg[:win_samples]
 
 
@@ -198,27 +256,39 @@ def sample_batch(
         empty_labels = torch.zeros((0,), device=device, dtype=torch.long)
         return EmotionBatch(clean=empty_audio, noisy=empty_audio.clone(), labels=empty_labels)
 
-    n_sil = min(batch_size, round(batch_size * 0.14) if batch_size < 4 else max(4, round(batch_size * 0.14)))
-    n_beat = (batch_size - n_sil) // 2
-    n_meld = batch_size - n_sil - n_beat
+    n_sil = 0 if batch_size <= 1 else min(batch_size - 1, max(1, round(batch_size * 0.14)))
+    has_beat = any(0 <= cls < EMOTION_COUNT and len(vals) > 0 for cls, vals in beat_tr.by_class.items())
+    has_meld = any(0 <= cls < EMOTION_COUNT and len(vals) > 0 for cls, vals in meld_tr.by_class.items())
+    n_voiced = batch_size - n_sil
+    if has_beat and has_meld:
+        n_beat = n_voiced // 2
+        n_meld = n_voiced - n_beat
+    elif has_beat:
+        n_beat, n_meld = n_voiced, 0
+    elif has_meld:
+        n_beat, n_meld = 0, n_voiced
+    else:
+        n_beat, n_meld, n_sil = 0, 0, batch_size
 
     audio_np = np.zeros((batch_size, win_samples), dtype=np.float32)
     labels_np = np.zeros(batch_size, dtype=np.int64)
     is_sil_np = np.zeros(batch_size, dtype=np.bool_)
 
-    beat_probs = np.asarray(BEAT_CLASS_PROBS, dtype=np.float64)
-    beat_probs /= beat_probs.sum()
-    meld_probs = np.asarray(MELD_CLASS_PROBS, dtype=np.float64)
-    meld_probs /= meld_probs.sum()
-
+    beat_classes = tuple(range(EMOTION_COUNT))
     for idx in range(n_beat):
-        emo = int(rng.choice(EMOTION_COUNT, p=beat_probs))
+        emo = pick_available_class(beat_classes, BEAT_CLASS_PROBS, beat_tr.by_class, rng)
+        if emo is None:
+            is_sil_np[idx] = True
+            continue
         audio_np[idx] = _draw_beat_window(beat_tr, emo, win_samples, rng)
         labels_np[idx] = emo
 
     for offset in range(n_meld):
         row = n_beat + offset
-        emo = int(rng.choice(MELD_CLASSES, p=meld_probs))
+        emo = pick_available_class(MELD_CLASSES, MELD_CLASS_PROBS, meld_tr.by_class, rng)
+        if emo is None:
+            is_sil_np[row] = True
+            continue
         audio_np[row] = _draw_meld_window(meld_tr, emo, win_samples, rng)
         labels_np[row] = emo
 
@@ -266,8 +336,11 @@ def sample_batch(
 def frame_targets(clean_audio: Tensor, labels: Tensor, device: torch.device) -> FrameTargets:
     batch = int(clean_audio.shape[0])
     frame_rms = clean_audio.reshape(batch, WINDOW_FRAMES, SAMPLES_PER_FRAME).square().mean(dim=-1).sqrt()
-    smooth_rms = nn_func.avg_pool1d(frame_rms[:, None, :], kernel_size=15, stride=1, padding=7)[:, 0, :]
-    voiced = ((smooth_rms - 0.004) / 0.012).clamp(0.0, 1.0)
+    smooth_rms = nn_func.avg_pool1d(frame_rms[:, None, :], kernel_size=11, stride=1, padding=5)[:, 0, :]
+    clip_peak = smooth_rms.max(dim=1, keepdim=True).values.clamp_min(1e-4)
+    rel_voiced = ((smooth_rms / clip_peak - 0.08) / 0.14).clamp(0.0, 1.0)
+    abs_voiced = ((smooth_rms - 0.0015) / 0.0035).clamp(0.0, 1.0)
+    voiced = rel_voiced * abs_voiced
     energy_norm = (torch.log1p(smooth_rms * 40.0) / math.log(5.0)).clamp(0.0, 1.0)
 
     one_hot = nn_func.one_hot(labels, num_classes=EMOTION_COUNT).float()[:, None, :]

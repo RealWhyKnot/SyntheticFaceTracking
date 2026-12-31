@@ -22,8 +22,10 @@ internal sealed class FaceStream : IAudioSink
     private const float SpeechSnrRatio = 2.0f;
     private const int SpeechHangoverBlocks = 28;
     private const int SilenceDecayStartBlocks = 40;
+    private const int EmotionSilenceDecayStartBlocks = 125;
     private const float GateReleaseDecay = 0.72f;
     private const float HiddenSilenceDecay = 0.95f;
+    private const float EmotionHiddenSilenceDecay = 0.985f;
 
     private readonly Lock _gate = new();
     private readonly FaceNetwork _network;
@@ -155,6 +157,11 @@ internal sealed class FaceStream : IAudioSink
                 }
             }
 
+            if (HasActiveEmotion())
+            {
+                allZero = false;
+            }
+
             Volatile.Write(ref _settled, allZero ? 1 : 0);
             return _current;
         }
@@ -169,7 +176,10 @@ internal sealed class FaceStream : IAudioSink
         if (_activityGate == 0.0f && _quietFloorBlocks > SilenceDecayStartBlocks)
         {
             _network.DecayHiddenState(HiddenSilenceDecay);
-            _emotionTracker?.DecayHiddenState(HiddenSilenceDecay);
+            if (_quietFloorBlocks > EmotionSilenceDecayStartBlocks)
+            {
+                _emotionTracker?.DecayHiddenState(EmotionHiddenSilenceDecay);
+            }
         }
 
         Blocks++;
@@ -200,11 +210,20 @@ internal sealed class FaceStream : IAudioSink
             }
         }
 
+        if (!anyActive && HasActiveEmotion())
+        {
+            anyActive = true;
+        }
+
         if (anyActive)
         {
             Volatile.Write(ref _settled, 0);
         }
     }
+
+    private bool HasActiveEmotion() =>
+        _emotionTracker is not null
+        && (_emotionTracker.Current.ExpressiveStrength > 0.0f || _emotionTracker.Current.Arousal > 0.0f);
 
     private void UpdateActivityGate(float blockRms, float diffRms)
     {

@@ -48,20 +48,20 @@ internal sealed class FaceNetwork
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public void Step(ReadOnlySpan<float> block, Span<float> output)
+    public void Step(ReadOnlySpan<float> block, Span<float> output, bool updateCmn = true)
     {
         _mel.Compute(block, _rawMel);
         if (_runners.Length == 1)
         {
-            _runners[0].Step(_rawMel, output);
+            _runners[0].Step(_rawMel, output, updateCmn);
             return;
         }
 
-        _runners[0].Step(_rawMel, output);
+        _runners[0].Step(_rawMel, output, updateCmn);
         float[] scratch = _scratch!;
         for (int member = 1; member < _runners.Length; member++)
         {
-            _runners[member].Step(_rawMel, scratch);
+            _runners[member].Step(_rawMel, scratch, updateCmn);
             for (int index = 0; index < Outputs; index++)
             {
                 output[index] += scratch[index];
@@ -120,9 +120,9 @@ internal sealed class FaceNetwork
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        public void Step(float[] rawMel, Span<float> output)
+        public void Step(float[] rawMel, Span<float> output, bool updateCmn = true)
         {
-            PushFrames(rawMel);
+            PushFrames(rawMel, updateCmn);
             _member.Encode.Multiply(_convWindow, _member.EncodeBias, _encoded);
             int index = 0;
             if (Fma.IsSupported && Avx2.IsSupported)
@@ -153,7 +153,7 @@ internal sealed class FaceNetwork
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private void PushFrames(float[] rawMel)
+        private void PushFrames(float[] rawMel, bool updateCmn)
         {
             int keep = (_convKernel - 2) * _inputChannels;
             if (keep > 0)
@@ -177,7 +177,11 @@ internal sealed class FaceNetwork
                     _convWindow[dstOffset + band] = norm;
                     if (useCmn)
                     {
-                        _ema[band] += _cmnAlpha * (norm - _ema[band]);
+                        if (updateCmn)
+                        {
+                            _ema[band] += _cmnAlpha * (norm - _ema[band]);
+                        }
+
                         _convWindow[dstOffset + cmnOffset + band] = norm - _ema[band];
                     }
 

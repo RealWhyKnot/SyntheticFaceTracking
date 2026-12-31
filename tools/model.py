@@ -57,6 +57,8 @@ def hann_window() -> Tensor:
 
 
 def causal_ema(values: Tensor, alpha: float) -> Tensor:
+    if values.shape[0] == 0 or values.shape[1] == 0:
+        return values.clone()
     length = values.shape[1]
     fft_size = 1 << (2 * length - 1).bit_length()
     steps = torch.arange(length, device=values.device, dtype=torch.float32)
@@ -65,6 +67,55 @@ def causal_ema(values: Tensor, alpha: float) -> Tensor:
     response = rfft(kernel, size=fft_size)[None, :, None]
     result = irfft(spectrum * response, size=fft_size, dim=1)[:, :length, :]
     return result.to(values.dtype)
+
+
+def causal_ema_masked(
+    values: Tensor,
+    alpha: float,
+    mask: Tensor,
+    init_ema: Tensor | None = None,
+) -> Tensor:
+    batch, length, channels = values.shape
+    if batch == 0 or length == 0:
+        return values.clone()
+    clamped_alpha = min(1.0, max(0.0, alpha))
+    vals = values.float()
+    active = torch.nan_to_num(
+        mask.to(device=values.device, dtype=torch.float32), nan=0.0, posinf=1.0, neginf=0.0
+    ).clamp(0.0, 1.0)
+    if active.ndim == 2:
+        active = active.unsqueeze(-1)
+    safe_vals = torch.where(active > 0.0, vals, torch.zeros_like(vals))
+    state = (
+        torch.zeros((batch, channels), device=values.device, dtype=torch.float32)
+        if init_ema is None
+        else torch.nan_to_num(init_ema.to(device=values.device, dtype=torch.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    )
+    if clamped_alpha == 0.0:
+        return state.unsqueeze(1).expand(batch, length, channels).to(values.dtype)
+    if clamped_alpha >= 0.25:
+        out = torch.empty_like(vals)
+        cur = state.clone()
+        for step in range(length):
+            step_alpha = active[:, step, :] * clamped_alpha
+            cur = (1.0 - step_alpha) * cur + step_alpha * safe_vals[:, step, :]
+            out[:, step, :] = cur
+        return out.to(values.dtype)
+    chunk_size = min(256, max(1, int(24.0 / max(1e-6, -math.log1p(-clamped_alpha)))))
+    chunks: list[Tensor] = []
+    for start in range(0, length, chunk_size):
+        end = min(length, start + chunk_size)
+        step_alpha = active[:, start:end, :] * clamped_alpha
+        log_decay = torch.log1p(-step_alpha)
+        cum_log = torch.cumsum(log_decay, dim=1)
+        decay = torch.exp(cum_log)
+        inv_decay = torch.exp(-cum_log)
+        weighted = step_alpha * safe_vals[:, start:end, :] * inv_decay
+        chunk_out = decay * (state.unsqueeze(1) + torch.cumsum(weighted, dim=1))
+        state = chunk_out[:, -1, :]
+        chunks.append(chunk_out)
+    out = torch.cat(chunks, dim=1) if len(chunks) > 1 else chunks[0]
+    return out.to(values.dtype)
 
 
 class Features(nn.Module):
@@ -123,11 +174,27 @@ class SpeechFace(nn.Module):
     def from_mel_hidden(self, mel: Tensor) -> Tensor:
         return self.from_mel_hidden_stateful(mel).hidden
 
-    def from_mel_hidden_stateful(self, mel: Tensor, state: Tensor | None = None) -> StatefulHidden:
+    def from_mel_hidden_stateful(
+        self,
+        mel: Tensor,
+        state: Tensor | None = None,
+        cmn_mask: Tensor | None = None,
+        init_ema: Tensor | None = None,
+    ) -> StatefulHidden:
         normalised = (mel - self.get_buffer("mean")) * self.get_buffer("scale")
         parts: list[Tensor] = [normalised]
         if self.shape.cmn_alpha > 0.0:
-            parts.append(normalised - causal_ema(normalised, self.shape.cmn_alpha))
+            ema = (
+                causal_ema(normalised, self.shape.cmn_alpha)
+                if cmn_mask is None and init_ema is None
+                else causal_ema_masked(
+                    normalised,
+                    self.shape.cmn_alpha,
+                    torch.ones(normalised.shape[:2], device=normalised.device) if cmn_mask is None else cmn_mask,
+                    init_ema,
+                )
+            )
+            parts.append(normalised - ema)
         if self.shape.use_delta:
             previous = nn.functional.pad(normalised[:, :-1, :], (0, 0, 1, 0))
             parts.append(normalised - previous)
