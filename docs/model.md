@@ -1,6 +1,6 @@
 # Models and accuracy
 
-The DLL comes with 3 built-in neural models: a speech-to-mouth model (`base.sftm`, 9.48 MiB), a voice emotion model (`voice_emotion.sftm`, 2.24 MiB) and a 128 x 72 face detector for eye tracking (`eye_face.sfed`, 77.8 KiB). There is no voice enrollment or headset calibration. Everything is done on your CPU, and nothing is training in the background while you play.
+The DLL comes with 3 built-in neural models: a speech-to-mouth model (`base.sftm`, 9.48 MiB), a voice emotion model (`voice_emotion.sftm`, 2.94 MiB) and a 128 x 72 face detector for eye tracking (`eye_face.sfed`, 77.8 KiB). There is no voice enrollment or headset calibration. Everything is done on your CPU, and nothing is training in the background while you play.
 
 Your voice tells the module a lot about jaw opening, lip rounding, closed-lip sounds like `p`, `b`, and `m`, and emotional tone across eight voice states. Silent grins, tongue movement, and sideways glances sound the same as resting your face. Someone talking loud enough for your mic to pick up can still move your avatar's mouth. So far we've only tested English speech.
 
@@ -10,7 +10,7 @@ The mouth tracker receives 16kHz mono mic audio in 20ms chunks. It converts the 
 
 The mouth shapes are lagging the sound by 80 ms for training. For runtime there is an 8 ms follow smoother and a 120 ms release to relax the mouth after 300 ms of silence. The additional delay that you might experience in VRChat is coming from the WASAPI buffer and VRCFaceTracking itself.
 
-The voice emotion model (`voice_emotion.sftm`) also reads the same 20 ms blocks of audio on the side, using two 192-unit two-layer GRU models with 5- and 7-frame convolutions to score eight vocal states (`neutral`, `happy`, `angry`, `sad`, `contempt`, `surprise`, `fear` and `disgust`) and arousal. A runtime gate keeps everyday neutral speech calm. If your voice has strong emotion, these scores control brow movement, eye squint and widening, pupil size, and light cheek or mouth expressions.
+The voice emotion model (`voice_emotion.sftm`) also reads the same 20 ms blocks of audio on the side, running through a speech-gated gain tracker and causal mean tracker before hitting two 224-unit two-layer GRU models with 5- and 7-frame convolutions. Those two networks score arousal alongside eight vocal states (`neutral`, `happy`, `angry`, `sad`, `contempt`, `surprise`, `fear` and `disgust`). A runtime gate keeps everyday neutral speech calm. If your voice has strong emotion, these scores control brow movement, eye squint and widening, pupil size, and light cheek or mouth expressions.
 
 Eye tracking happens on a separate thread and only captures the VRChat or SteamVR VR View window using Windows Graphics Capture with cursor capture turned off. If WGC doesn't work (or isn't supported by your version of Windows), it'll try to use `PrintWindow` for that window instead. It crops the captured frame to the client rectangle and downsamples it to 128 × 72 on the GPU, so the rest of your desktop, other windows, and mouse aren't captured. `eye_face.sfed` finds faces of people and avatars in ~1.1 ms on the CPU. If SteamVR is already running, OpenVR headset rotation speed and controller positions are used to smooth gaze when slowly moving your head, blink naturally when quickly moving your head, and keep your own hands from stealing gaze focus.
 
@@ -44,9 +44,20 @@ Any channel that scores below `0.20` correlation on the test set is turned off, 
 
 ## Voice emotion benchmarks
 
-The model `voice_emotion.sftm` was trained on 22 speakers from BEAT covering all 8 emotions and on MELD (`9,682` clips from 260 conversational speakers covering 7 emotions). Model checkpoints were chosen based on 4 dev speakers from BEAT and the dev split from MELD. On the 318 untouched test clips from 4 unseen speakers in BEAT, the raw predictions for the 8-class model get a macro-F1 score of `0.546` and a balanced accuracy of `61.6%` (weighted accuracy of `62.6%`). The F1 scores for the individual emotions are `0.746` neutral, `0.649` contempt, `0.622` angry, `0.578` surprise, `0.474` disgust, `0.458` sad, `0.444` happy, and `0.400` fear.
+The model `voice_emotion.sftm` was distilled offline from a WavLM-Base+ teacher using 22 speakers from BEAT (all 8 emotions), 73 speakers from CREMA-D (6 emotions), 260 conversational speakers from MELD (7 emotions), and 251 speakers from LibriSpeech. Model checkpoints were chosen based on the held-out dev speakers from BEAT, CREMA-D, and MELD.
 
-Once the gate is applied, the average expressive strength of neutral test clips is `0.055` (90th percentile of `0.136`), and correct top-1 emotion is selected for expressive test clips in `58.8%` of clips in the 7 non-neutral classes. Mean drift of probability in a 12 minute continuous streaming test is `0.017` or less. Silence and `-58 dBFS` bandpass denoiser noise remain neutral at above `98.8%` with `0.000` gated output.
+| Measure | Result |
+| --- | ---: |
+| BEAT 4-speaker test (318 clips, raw 8-class) | 0.537 macro-F1, 70.8% weighted acc, 7.1% neutral FP |
+| BEAT 4s clip after 10s silence (raw 8-class) | 0.500 macro-F1, 60.4% weighted acc |
+| CREMA-D 9-speaker test (738 clips, raw 6-class) | 0.446 macro-F1, 46.8% balanced acc |
+| MELD 100-speaker test (1,809 clips, raw 7-class) | 0.158 macro-F1 (0.460 neutral, 0.300 angry, 0.229 happy) |
+| Gated BEAT top-1 on expressive clips (20s / 4s post-silence) | 67.6% / 60.3% (0.620 peak strength) |
+| Gated BEAT neutral mean strength (20s / 4s post-silence) | 0.168 / 0.113 |
+| 12-min continuous streaming probability drift | 0.0050 mean (0.0128 max) |
+| Room noise up to `-38 dBFS` | >94.7% neutral, 0.000 gated |
+
+Per-class BEAT F1 scores are `0.811` neutral, `0.581` happy, `0.563` angry, `0.556` surprise, `0.556` fear, `0.514` disgust, `0.429` contempt, and `0.286` sad. On CREMA-D, `angry` reaches `0.653` and `sad` reaches `0.444`.
 
 ## Eye face detector benchmarks
 

@@ -22,6 +22,8 @@ Offline distillation for the speech model uses English speech audio from `train-
 
 For `voice_emotion.sftm`, we also use conversational English audio from [MELD](https://github.com/declare-lab/MELD) hosted at [ajyy/MELD_audio](https://huggingface.co/datasets/ajyy/MELD_audio) under GPL-3.0. Soujanya Poria, Devamanyu Hazarika, Navonil Majumder, Gautam Naik, Erik Cambria, and Rada Mihalcea, [MELD: A Multimodal Multi-Party Dataset for Emotion Recognition in Conversations](https://aclanthology.org/P19-1050/), ACL 2019.
 
+Multi-speaker emotional speech for `voice_emotion.sftm` also comes from [CREMA-D](https://github.com/CheyneyComputerScience/CREMA-D) under ODbL-1.0 and DbCL-1.0. Houwei Cao, David G. Cooper, Michael K. Keutmann, Ruben C. Gur, Ani Nenkova, and Ragini Verma, *CREMA-D: Crowd-Sourced Emotional Multimodal Actors Dataset*, IEEE Transactions on Affective Computing, 2014.
+
 ## Eye face detection datasets
 
 Training for the 128 × 72 eye face detector (`eye_face.sfed`) uses four open-licensed image sets offline. None of the images are shipped in this repository or its releases:
