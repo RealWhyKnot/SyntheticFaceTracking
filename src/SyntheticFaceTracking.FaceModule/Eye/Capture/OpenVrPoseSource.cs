@@ -13,9 +13,12 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
     private const int MaxTrackedDevices = 64;
     private const uint InvalidDeviceIndex = 0xFFFFFFFFu;
     private const string IvRSystemFnTable022 = "FnTable:IVRSystem_022";
+    private const string IvRSettingsFnTable003 = "FnTable:IVRSettings_003";
 
     private const int SlotGetDeviceToAbsoluteTrackingPose = 11;
     private const int SlotGetTrackedDeviceIndexForControllerRole = 17;
+    private const int SlotSettingsSetBool = 1;
+    private const int SlotSettingsGetBool = 5;
 
     private static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(5);
@@ -71,6 +74,49 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
 
             _lastValidHmdAt = now;
             return BuildPose(in hmd, windowWidth, windowHeight);
+        }
+    }
+
+    public bool TryOpenVrView()
+    {
+        lock (_gate)
+        {
+            if (_disposed || (_vrSystemFnTable == 0 && !TryAttach()))
+            {
+                return false;
+            }
+
+            nint settingsFnTable = TryQueryInterface(IvRSettingsFnTable003);
+            if (settingsFnTable == 0)
+            {
+                return false;
+            }
+
+            nint* slots = (nint*)settingsFnTable;
+            nint setBoolPtr = slots[SlotSettingsSetBool];
+            nint getBoolPtr = slots[SlotSettingsGetBool];
+            if (setBoolPtr == 0)
+            {
+                return false;
+            }
+
+            var setBool = (delegate* unmanaged[Stdcall]<byte*, byte*, byte, out int, void>)setBoolPtr;
+            fixed (byte* section = "steamvr\0"u8)
+            fixed (byte* key = "showMirrorView\0"u8)
+            {
+                if (getBoolPtr != 0)
+                {
+                    var getBool = (delegate* unmanaged[Stdcall]<byte*, byte*, out int, byte>)getBoolPtr;
+                    byte current = getBool(section, key, out int getErr);
+                    if (getErr == 0 && current != 0)
+                    {
+                        setBool(section, key, 0, out _);
+                    }
+                }
+
+                setBool(section, key, 1, out int setErr);
+                return setErr == 0;
+            }
         }
     }
 
@@ -172,7 +218,7 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
             return false;
         }
 
-        nint fnTable = TryQuerySystemInterface();
+        nint fnTable = TryQueryInterface(IvRSystemFnTable022);
         if (fnTable == 0)
         {
             _ = _vrInitInternal(out int initErr, VrApplicationBackground);
@@ -182,7 +228,7 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
             }
 
             _ownsInit = true;
-            fnTable = TryQuerySystemInterface();
+            fnTable = TryQueryInterface(IvRSystemFnTable022);
             if (fnTable == 0)
             {
                 Detach();
@@ -206,14 +252,14 @@ internal sealed unsafe class OpenVrPoseSource : IOpenVrPoseSource
         return true;
     }
 
-    private nint TryQuerySystemInterface()
+    private nint TryQueryInterface(string interfaceName)
     {
         if (_vrGetGenericInterface == null)
         {
             return 0;
         }
 
-        nint namePtr = Marshal.StringToHGlobalAnsi(IvRSystemFnTable022);
+        nint namePtr = Marshal.StringToHGlobalAnsi(interfaceName);
         try
         {
             nint table = _vrGetGenericInterface(namePtr, out int err);

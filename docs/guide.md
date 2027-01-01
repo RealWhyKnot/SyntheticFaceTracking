@@ -4,7 +4,7 @@
 
 1. On a Windows x64 PC, [set up VRCFaceTracking and enable OSC](https://docs.vrcft.io/docs/intro/getting-started). Use an avatar with face tracking support.
 2. Run `SyntheticFaceTracking-Setup-<version>.exe` from [Releases](https://github.com/RealWhyKnot/SyntheticFaceTracking/releases/latest). If VRCFaceTracking is open, Setup offers to close it first.
-3. Start VRCFaceTracking and confirm that **Synthetic Face Tracking** appears. Keep VRChat or SteamVR’s **VR View** visible on your desktop.
+3. Start VRCFaceTracking and check that **Synthetic Face Tracking** shows up. On Desktop, keep the VRChat window up; in VR, open SteamVR’s **VR View** or turn on VRChat’s Steadycam.
 
 If you’d rather install the ZIP yourself, open **Module Registry** in VRCFaceTracking, choose **Install from .zip**, select `SyntheticFaceTracking-<version>.zip`, and restart VRCFaceTracking.
 
@@ -34,7 +34,8 @@ To use only the eyes, save `{"mouth_tracking": false}` instead. Restart VRCFaceT
 | `eye_tracking` | `true` | Set to `false` to stop screen capture and synthetic eye movement. |
 | `eye_sensitivity` | `1.0` | Sets how far the eyes turn. Range 0.25 to 2.0. |
 | `eye_idle_look` | `true` | Allows occasional glances in a still scene. |
-| `eye_target_window` | `null` | Finds VRChat, then SteamVR’s VR View. A title fragment overrides this search. Use a distinctive name to avoid capturing another window. |
+| `eye_target_window` | `null` | Uses SteamVR’s VR View whenever it’s open, then falls back to VRChat. A title fragment overrides this search. Use a distinctive name to avoid capturing another window. |
+| `eye_vr_view_prompt` | `null` | Shows a one-time reminder in VR when capturing VRChat without SteamVR’s VR View open, until dismissed. Set to `false` to turn it off, or `true` to show it again after dismissing. |
 
 The host decides which module supplies each input. If you have hardware tracking, assign the inputs in VRCFaceTracking or turn off the matching option above. When the host stops using an input, the module releases it.
 
@@ -44,7 +45,7 @@ The host decides which module supplies each input. If you have hardware tracking
 
 **The mouth stays still.** Look for `using the base model, 26 of 32 mouth channels` in the VRCFaceTracking log. Check that Windows allows desktop apps to access the microphone and that its input meter moves when you speak. A named mic that goes missing gets another try every five seconds. Clear the name to use the Windows default.
 
-**The eyes look in the wrong direction.** Keep the game visible and move other windows out of the way. The eyes can follow the mouse pointer over a menu. Fast camera turns, mirrors, particles and moving backgrounds can also draw their attention. Try a lower `eye_sensitivity`.
+**The eyes look in the wrong direction.** In VR, open SteamVR’s **VR View** or turn on VRChat’s Steadycam, because the default VRChat desktop window gives much worse eye tracking. Keep the captured window visible and move other windows out of the way. Fast camera turns, mirrors, particles and moving backgrounds can also draw their attention. Try a lower `eye_sensitivity`.
 
 **The host shows movement but the avatar doesn’t.** Check that OSC is enabled in VRChat and that the avatar supports the parameters you’re sending. Try an avatar you know works with VRCFaceTracking.
 

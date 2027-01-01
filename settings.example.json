@@ -5,5 +5,6 @@
   "eye_tracking": true,
   "eye_sensitivity": 1.0,
   "eye_idle_look": true,
-  "eye_target_window": null
+  "eye_target_window": null,
+  "eye_vr_view_prompt": null
 }

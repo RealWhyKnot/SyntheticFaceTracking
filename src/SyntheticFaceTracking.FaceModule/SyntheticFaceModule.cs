@@ -83,17 +83,7 @@ public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
 
                 if (useEye)
                 {
-                    var eyeFaceModel = EyeFaceModel.TryLoadEmbedded();
-                    _eyeStream = new EyeStream(
-                        () => new WindowFrameCapture(_time, settings.EyeTargetWindow),
-                        _time,
-                        settings.ClampedEyeSensitivity,
-                        settings.EyeIdleLookEnabled,
-                        expressionStrength: settings.ClampedExpressionStrength,
-                        eyeFaceModel: eyeFaceModel,
-                        poseSource: new OpenVrPoseSource(_time));
-                    string faceMode = eyeFaceModel is not null ? "neural eye-face detector" : "heuristic fallback";
-                    log.Info($"screen-driven VRChat eye tracking enabled ({faceMode}, optional OpenVR pose)");
+                    _eyeStream = CreateEyeStream(settings, log);
                 }
 
                 return (useEye, useExpression);
@@ -136,6 +126,35 @@ public sealed class SyntheticFaceModule : ExtTrackingModule, IDisposable
     public override void Teardown() => Dispose();
 
     public void Dispose() => ReleaseResources();
+
+    private EyeStream CreateEyeStream(ModuleSettings settings, ModuleLog log)
+    {
+        var eyeFaceModel = EyeFaceModel.TryLoadEmbedded();
+        var poseSource = new OpenVrPoseSource(_time);
+        bool promptEnabled = settings.EyeVrViewPromptEnabled && string.IsNullOrWhiteSpace(settings.EyeTargetWindow);
+        var promptCoordinator = new VrViewPromptCoordinator(
+            new NativeVrViewTaskDialog(),
+            poseSource.TryOpenVrView,
+            _time,
+            promptEnabled,
+            () => settings.IsVrViewPromptDismissed(VrViewPromptState.Load(ModuleSettings.Folder)),
+            () => _ = VrViewPromptState.SaveDismissed(ModuleSettings.Folder),
+            log.Info,
+            log.Warn);
+        var eyeStream = new EyeStream(
+            () => new WindowFrameCapture(_time, settings.EyeTargetWindow),
+            _time,
+            settings.ClampedEyeSensitivity,
+            settings.EyeIdleLookEnabled,
+            expressionStrength: settings.ClampedExpressionStrength,
+            eyeFaceModel: eyeFaceModel,
+            poseSource: poseSource,
+            promptCoordinator: promptCoordinator,
+            logInfo: log.Info);
+        string faceMode = eyeFaceModel is not null ? "neural eye-face detector" : "heuristic fallback";
+        log.Info($"screen-driven eye tracking enabled ({faceMode}, prefers SteamVR VR View over VRChat, optional OpenVR pose)");
+        return eyeStream;
+    }
 
     private void ReleaseResources()
     {

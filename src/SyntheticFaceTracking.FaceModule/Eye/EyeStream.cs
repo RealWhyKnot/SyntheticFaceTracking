@@ -20,6 +20,8 @@ internal sealed class EyeStream : IDisposable
     private readonly FaceAnchorDetector _legacyFaceDetector = new();
     private readonly EyeFaceDetector? _neuralFaceDetector;
     private readonly IOpenVrPoseSource? _poseSource;
+    private readonly VrViewPromptCoordinator? _promptCoordinator;
+    private readonly Action<string>? _logInfo;
     private readonly AttentionTracker _attention;
     private readonly OculomotorController _oculomotor;
     private readonly SalientCluster[] _clusters = new SalientCluster[MotionSaliencyAnalyzer.MaxClusters];
@@ -28,6 +30,7 @@ internal sealed class EyeStream : IDisposable
 
     private ImagePyramid _prevPyramid = new();
     private ImagePyramid _currPyramid = new();
+    private CaptureWindowKind _lastWindowKind;
     private bool _hasPrevFrame;
     private long _lastCaptureAt;
     private long _lastSampleAt;
@@ -50,12 +53,16 @@ internal sealed class EyeStream : IDisposable
         uint seed = 0x5EEDFACE,
         float expressionStrength = 1.0f,
         EyeFaceModel? eyeFaceModel = null,
-        IOpenVrPoseSource? poseSource = null)
+        IOpenVrPoseSource? poseSource = null,
+        VrViewPromptCoordinator? promptCoordinator = null,
+        Action<string>? logInfo = null)
     {
         _openScreen = openScreen;
         _time = time;
         _neuralFaceDetector = eyeFaceModel is not null ? new EyeFaceDetector(eyeFaceModel) : null;
         _poseSource = poseSource;
+        _promptCoordinator = promptCoordinator;
+        _logInfo = logInfo;
         _attention = new AttentionTracker(sensitivity, idleLookEnabled, seed);
         _oculomotor = new OculomotorController(seed ^ 0x6B8B4567u, expressionStrength);
         long now = time.GetTimestamp();
@@ -119,7 +126,13 @@ internal sealed class EyeStream : IDisposable
             }
         }
 
+        _promptCoordinator?.CancelActivePrompt();
         bool workerExited = worker is null || worker.Join(StopJoinTimeoutMs);
+        if (!disposing && workerExited)
+        {
+            _promptCoordinator?.CancelActivePrompt();
+        }
+
         if (disposing && workerExited)
         {
             bool disposePose;
@@ -134,6 +147,7 @@ internal sealed class EyeStream : IDisposable
 
             if (disposePose)
             {
+                _promptCoordinator?.Dispose();
                 _poseSource?.Dispose();
             }
         }
@@ -142,9 +156,11 @@ internal sealed class EyeStream : IDisposable
     private void StartWorker()
     {
         _hasPrevFrame = false;
+        _lastWindowKind = CaptureWindowKind.None;
         _stereo.Reset();
         _saliency.Reset();
         _attention.Reset();
+        _promptCoordinator?.CancelActivePrompt();
         long now = _time.GetTimestamp();
         if (_oculomotor.IsSettled)
         {
@@ -200,17 +216,31 @@ internal sealed class EyeStream : IDisposable
         switch (status)
         {
             case CaptureStatus.Captured:
-                command = ProcessCapturedFrame(info, dt);
+                TrackWindowKind(info.WindowKind);
+                command = ProcessCapturedFrame(info, dt, out OpenVrPose capturedPose);
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    _promptCoordinator?.Observe(status, info, capturedPose);
+                }
+
                 break;
             case CaptureStatus.Unchanged:
+                if (info.WindowFound)
+                {
+                    TrackWindowKind(info.WindowKind);
+                }
+
+                ObservePrompt(status, info, cancellationToken);
                 command = _attention.OnUnchanged(info, dt);
                 break;
             case CaptureStatus.NoWindow:
             case CaptureStatus.Faulted:
             default:
                 _hasPrevFrame = false;
+                _lastWindowKind = CaptureWindowKind.None;
                 _stereo.Reset();
                 _saliency.Reset();
+                ObservePrompt(status, info, cancellationToken);
                 command = _attention.OnNoWindow(dt);
                 break;
         }
@@ -271,26 +301,41 @@ internal sealed class EyeStream : IDisposable
         }
         finally
         {
-            bool disposePose = false;
-            lock (_gate)
-            {
-                _captureThread = null;
-                _cancelCapture = null;
-                if (_disposed && !_poseDisposed)
-                {
-                    _poseDisposed = true;
-                    disposePose = true;
-                }
-                else if (_running && !_disposed)
-                {
-                    StartWorker();
-                }
-            }
+            FinishCaptureLoop();
+        }
+    }
 
-            if (disposePose)
+    private void FinishCaptureLoop()
+    {
+        bool disposePose = false;
+        bool cancelPrompt = false;
+        lock (_gate)
+        {
+            _captureThread = null;
+            _cancelCapture = null;
+            if (_disposed && !_poseDisposed)
             {
-                _poseSource?.Dispose();
+                _poseDisposed = true;
+                disposePose = true;
             }
+            else if (_running && !_disposed)
+            {
+                StartWorker();
+            }
+            else if (!_disposed)
+            {
+                cancelPrompt = true;
+            }
+        }
+
+        if (disposePose)
+        {
+            _promptCoordinator?.Dispose();
+            _poseSource?.Dispose();
+        }
+        else if (cancelPrompt)
+        {
+            _promptCoordinator?.CancelActivePrompt();
         }
     }
 
@@ -388,7 +433,7 @@ internal sealed class EyeStream : IDisposable
         }
     }
 
-    private AttentionCommand ProcessCapturedFrame(CapturedFrameInfo info, float dt)
+    private AttentionCommand ProcessCapturedFrame(CapturedFrameInfo info, float dt, out OpenVrPose vrPose)
     {
         bool isStereo = _stereo.UpdateInPlace(_currPyramid.Level0Writable, info.SourceWidth, info.SourceHeight);
         if (isStereo && _neuralFaceDetector is not null)
@@ -397,6 +442,7 @@ internal sealed class EyeStream : IDisposable
         }
 
         _currPyramid.UpdateFromLevel0();
+        vrPose = _poseSource?.Sample(info.SourceWidth, info.SourceHeight) ?? OpenVrPose.None;
 
         if (!_hasPrevFrame)
         {
@@ -413,7 +459,6 @@ internal sealed class EyeStream : IDisposable
             gazeY = _gazeNormY;
         }
 
-        OpenVrPose vrPose = _poseSource?.Sample(info.SourceWidth, info.SourceHeight) ?? OpenVrPose.None;
         EgoMotionEstimate ego = EgoMotionEstimator.Estimate(_prevPyramid, _currPyramid);
         VisionFrameResult vision = _saliency.Analyze(
             _prevPyramid.Level0,
@@ -433,6 +478,51 @@ internal sealed class EyeStream : IDisposable
         SwapPyramids();
         return _attention.Update(info, vision, _clusters.AsSpan(0, vision.ClusterCount), _faces.AsSpan(0, faceCount), vrPose, dt);
     }
+
+    private void ObservePrompt(CaptureStatus status, CapturedFrameInfo info, CancellationToken cancellationToken)
+    {
+        if (_promptCoordinator is null || cancellationToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        int width = info.WindowFound ? info.SourceWidth : FrameGeometry.Width;
+        int height = info.WindowFound ? info.SourceHeight : FrameGeometry.Height;
+        OpenVrPose vrPose = _poseSource?.Sample(width, height) ?? OpenVrPose.None;
+        _promptCoordinator.Observe(status, info, vrPose);
+    }
+
+    private void TrackWindowKind(CaptureWindowKind nextKind)
+    {
+        if (nextKind == CaptureWindowKind.None || nextKind == _lastWindowKind)
+        {
+            return;
+        }
+
+        if (_lastWindowKind != CaptureWindowKind.None)
+        {
+            _hasPrevFrame = false;
+            _stereo.Reset();
+            _saliency.Reset();
+            _logInfo?.Invoke($"eye capture switched to {DescribeWindowKind(nextKind)}");
+        }
+        else
+        {
+            _logInfo?.Invoke($"eye capture attached to {DescribeWindowKind(nextKind)}");
+        }
+
+        _lastWindowKind = nextKind;
+    }
+
+    private static string DescribeWindowKind(CaptureWindowKind kind) =>
+        kind switch
+        {
+            CaptureWindowKind.SteamVrView => "SteamVR VR View",
+            CaptureWindowKind.VrChat => "VRChat window",
+            CaptureWindowKind.Custom => "custom window",
+            CaptureWindowKind.None => "unknown window",
+            _ => "unknown window",
+        };
 
     private CaptureStatus CaptureFrame(IScreenFrameSource source, out CapturedFrameInfo info) =>
         _neuralFaceDetector is not null

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using SyntheticFaceTracking.FaceModule.Eye;
 using SyntheticFaceTracking.FaceModule.Eye.Vision;
 
 namespace SyntheticFaceTracking.FaceModule;
@@ -7,4 +8,5 @@ namespace SyntheticFaceTracking.FaceModule;
 [JsonSerializable(typeof(ModelHeader))]
 [JsonSerializable(typeof(ModuleSettings))]
 [JsonSerializable(typeof(EyeFaceHeader))]
+[JsonSerializable(typeof(VrViewPromptState))]
 internal sealed partial class ModelJsonContext : JsonSerializerContext;

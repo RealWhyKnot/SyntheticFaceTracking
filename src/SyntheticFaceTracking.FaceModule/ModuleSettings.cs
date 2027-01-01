@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SyntheticFaceTracking.FaceModule.Eye;
 
 namespace SyntheticFaceTracking.FaceModule;
 
@@ -9,7 +10,8 @@ internal sealed record ModuleSettings(
     float? EyeSensitivity = null,
     bool? EyeIdleLook = null,
     float? ExpressionStrength = null,
-    bool? MouthTracking = null)
+    bool? MouthTracking = null,
+    bool? EyeVrViewPrompt = null)
 {
     private const long MaxSettingsBytes = 64 * 1024;
 
@@ -25,6 +27,13 @@ internal sealed record ModuleSettings(
             : 1.0f;
 
     public bool EyeIdleLookEnabled => EyeIdleLook ?? true;
+
+    public bool EyeVrViewPromptEnabled => EyeVrViewPrompt ?? true;
+
+    public bool IsEyeVrViewPromptExplicitlyEnabled => EyeVrViewPrompt == true;
+
+    public bool IsVrViewPromptDismissed(VrViewPromptState state) =>
+        !IsEyeVrViewPromptExplicitlyEnabled && state.VrViewPromptDismissed;
 
     public float ClampedExpressionStrength =>
         ExpressionStrength is float value && float.IsFinite(value)

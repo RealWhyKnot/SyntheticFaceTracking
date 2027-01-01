@@ -1,3 +1,5 @@
+using SyntheticFaceTracking.FaceModule.Eye.Capture;
+
 namespace SyntheticFaceTracking.FaceModule.Eye;
 
 internal readonly record struct CapturedFrameInfo(
@@ -5,4 +7,5 @@ internal readonly record struct CapturedFrameInfo(
     int SourceHeight,
     bool IsForeground,
     bool IsOccludedFallback,
-    bool WindowFound);
+    bool WindowFound,
+    CaptureWindowKind WindowKind = CaptureWindowKind.None);

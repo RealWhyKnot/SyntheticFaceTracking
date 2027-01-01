@@ -8,6 +8,7 @@ internal sealed class WindowFrameCapture : IScreenFrameSource
     private readonly WgcFrameCapture _wgc;
     private readonly GdiOccludedCapture _gdiFallback;
     private readonly TimeProvider _time;
+    private nint _lastTargetHandle;
     private long _wgcRetryAt;
 
     public WindowFrameCapture(TimeProvider time, string? targetWindowFilter = null)
@@ -29,8 +30,16 @@ internal sealed class WindowFrameCapture : IScreenFrameSource
         {
             _wgc.Release();
             _gdiFallback.Release();
+            _lastTargetHandle = 0;
+            _wgcRetryAt = 0;
             info = default;
             return CaptureStatus.NoWindow;
+        }
+
+        if (target.Handle != _lastTargetHandle)
+        {
+            _lastTargetHandle = target.Handle;
+            _wgcRetryAt = 0;
         }
 
         long now = _time.GetTimestamp();
@@ -64,5 +73,6 @@ internal sealed class WindowFrameCapture : IScreenFrameSource
             target.ClientRect.Height,
             target.IsForeground,
             isOccludedFallback,
-            WindowFound: true);
+            WindowFound: true,
+            WindowKind: target.Kind);
 }

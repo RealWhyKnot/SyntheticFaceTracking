@@ -20,7 +20,7 @@ Download `SyntheticFaceTracking-Setup-<version>.exe` from [Releases](https://git
 
 1. [Set up VRCFaceTracking and enable OSC in VRChat](https://docs.vrcft.io/docs/intro/getting-started) with a face-tracking avatar.
 2. Run `SyntheticFaceTracking-Setup-<version>.exe` and start VRCFaceTracking when Setup finishes.
-3. Speak in front of a mirror. Keep VRChat or SteamVR’s **VR View** visible on your desktop so the eye tracker can see the game window.
+3. Speak in front of a mirror. If you’re in VR, open SteamVR’s **VR View** or turn on VRChat’s Steadycam and leave that window up on your monitor so the eye tracker can read it.
 
 To check for updates later, open **Update Synthetic Face Tracking** from your Start menu or run a newer installer. Updates verify the release checksums and keep your settings intact. You can also install the `.zip` directly from **Module Registry → Install from .zip** in VRCFaceTracking.
 
@@ -28,7 +28,7 @@ To check for updates later, open **Update Synthetic Face Tracking** from your St
 
 Mouth tracking resamples your Windows communications mic (falling back to the default input) to 16 kHz mono and runs a bundled neural model locally on your CPU at 50 Hz. The shipped model drives 28 of 32 mouth and cheek channels from speech, with no personal recordings or per-user calibration.
 
-Eye tracking captures the VRChat window (or SteamVR’s **VR View**) at 128 × 72 grayscale using Windows desktop duplication, falling back to window capture when covered. It tracks faces and movement, compensates for camera turns, adds blinks and pupil dilation, and ties speech and smiles into eyelid squint and brow motion.
+Eye tracking uses SteamVR’s **VR View** if you have it open, and otherwise uses the VRChat window. It captures a 128 × 72 frame via Windows Graphics Capture or `PrintWindow`, looks for faces and motion, compensates for head turns, blinks, and links speech and smiles to your brows and eyelids. If you’re in SteamVR without **VR View** open, you’ll get one reminder to open **VR View** or turn on Steadycam.
 
 ## Settings
 

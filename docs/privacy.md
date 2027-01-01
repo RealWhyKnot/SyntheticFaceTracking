@@ -10,17 +10,17 @@ Muting yourself in VRChat doesn't mute the Windows input. The module can still p
 
 ## Screen
 
-When eye tracking is on, the module looks for the VRChat window or SteamVR's VR View by reading window titles and client rectangles. It doesn't read or track your mouse pointer.
+With eye tracking on, the module grabs SteamVR's VR View (checking that it belongs to `vrmonitor` or `vrcompositor`) before falling back to VRChat. It only checks window titles, class names, process names, and client bounds, and never touches your cursor.
 
 Capture uses Windows Graphics Capture with cursor capture turned off, crops to the client rectangle, and downscales to 128 × 72 pixels on the GPU. On older Windows builds, or if Windows Graphics Capture fails, it falls back to `PrintWindow` on that same window. Your desktop and other windows aren't captured, and no images are written to disk.
 
-If SteamVR (`vrserver`) is already running, the eye module reads headset rotation speed and hand controller positions from OpenVR to steady gaze during head motion and keep your own hands from pulling your eyes away. It doesn't launch SteamVR or change any VR settings.
+When SteamVR (`vrserver`) is already up, the eye module reads head rotation speed and controller positions from OpenVR so head turns and your own hands don't throw your gaze off. It won't start SteamVR or touch VR settings by itself. If you're in SteamVR without VR View open, it shows a single reminder per session, and only flips SteamVR's `showMirrorView` setting if you click **Open SteamVR VR View**.
 
 Set `eye_tracking` to `false` to turn capture off. Setting `eye_target_window` lets it match any visible window whose title contains that text.
 
 ## Settings and logs
 
-When loading, the module will look for a `settings.json` file and optional override weight files `model.sftm` or `voice_emotion.sftm` in `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking`. Any modifications to these files will not be recognized until you restart VRCFaceTracking. If the settings file doesn't exist or fails to parse, it will revert to the default values (both inputs on) and a warning will be logged.
+Upon loading the module searches for `settings.json` and optional `model.sftm` or `voice_emotion.sftm` files in `%APPDATA%\VRCFaceTracking\SyntheticFaceTracking`. If you check **Don't show this again** on the VR View reminder, it saves that choice into the same directory in `prompt_state.json`. Changes to `settings.json` or model files do not take effect until you restart VRCFaceTracking. If `settings.json` is not present or readable it defaults to both inputs on with a warning in the log.
 
 Logs can include microphone names, model names, local paths and device errors. Remove those details before sharing an excerpt. To stop both inputs, disable the module or exit VRCFaceTracking.
 

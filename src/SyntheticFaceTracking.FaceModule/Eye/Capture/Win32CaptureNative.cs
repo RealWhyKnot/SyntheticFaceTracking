@@ -6,6 +6,7 @@ internal static unsafe partial class Win32CaptureNative
 {
     public const uint DwmaCloaked = 14;
     public const uint DwmaExtendedFrameBounds = 9;
+    public const uint ProcessQueryLimitedInformation = 0x1000;
     public const nint DpiAwarenessContextPerMonitorAwareV2 = -4;
     public const uint PwRenderFullContent = 0x00000002;
     public const uint Srccopy = 0x00CC0020;
@@ -184,6 +185,24 @@ internal static unsafe partial class Win32CaptureNative
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll", EntryPoint = "GetWindowTextW")]
     public static partial int GetWindowText(nint hwnd, char* buffer, int maxCount);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(nint hwnd, out uint processId);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    public static partial nint OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool CloseHandle(nint handle);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool QueryFullProcessImageName(nint processHandle, uint flags, char* exeName, ref uint size);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32.dll")]
